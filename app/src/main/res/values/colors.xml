@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Stardusty Ruby-Obsidian Cinema Color Tokens -->
+    <color name="stardusty_bg_canvas">#080306</color>
+    <color name="stardusty_bg_surface">#100409</color>
+    <color name="stardusty_bg_card">#16060B</color>
+    <color name="stardusty_bg_card_hover">#260914</color>
+    <color name="stardusty_bg_elevated">#380E1D</color>
+
+    <color name="stardusty_accent_ruby">#C42852</color>
+    <color name="stardusty_accent_crimson">#861E3B</color>
+    <color name="stardusty_accent_rose">#E297AD</color>
+
+    <color name="stardusty_text_primary">#F8F4F5</color>
+    <color name="stardusty_text_secondary">#EFE4E8</color>
+    <color name="stardusty_text_muted">#B89FA8</color>
+
+    <color name="stardusty_badge_gold">#F5B53F</color>
+    <color name="stardusty_status_live">#46D369</color>
+
+    <!-- Leanback Integration Overrides -->
+    <color name="background_gradient_start">#080306</color>
+    <color name="background_gradient_end">#100409</color>
+    <color name="fastlane_background">#100409</color>
+    <color name="search_opaque">#C42852</color>
+    <color name="selected_background">#260914</color>
+    <color name="default_background">#16060B</color>
+</resources>

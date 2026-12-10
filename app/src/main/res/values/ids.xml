@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="main_image" type="id" />
+    <item name="title_text" type="id" />
+    <item name="content_text" type="id" />
+    <item name="progress_bar" type="id" />
+</resources>

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Stardusty TV</string>
+    <string name="browse_title">STARDUSTY</string>
+    <string name="app_tagline">Ruby-Obsidian Cinema · Power TV Streaming</string>
+    <string name="related_movies">More Like This</string>
+    <string name="grid_view">Grid View</string>
+    <string name="error_fragment">Error Fragment</string>
+    <string name="personal_settings">Settings</string>
+
+    <!-- Navigation Rail -->
+    <string name="nav_search">Search</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_movies">Movies</string>
+    <string name="nav_series">Series</string>
+    <string name="nav_anime">Anime &amp; Regional</string>
+    <string name="nav_vault">Offline Vault</string>
+    <string name="nav_servers">Servers &amp; Health</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Home Shelves -->
+    <string name="shelf_continue_watching">Continue Watching</string>
+    <string name="shelf_downloaded_ready">Downloaded &amp; Ready Offline</string>
+    <string name="shelf_trending_now">Trending Now</string>
+    <string name="shelf_top_10">Top 10 Today</string>
+    <string name="shelf_new_episodes">New Episodes</string>
+    <string name="shelf_bollywood">Bollywood Blockbusters</string>
+    <string name="shelf_anime">Anime Hits</string>
+
+    <!-- Action Buttons -->
+    <string name="btn_play">Play Now</string>
+    <string name="btn_download">Download</string>
+    <string name="btn_download_season">Download Full Season</string>
+    <string name="btn_details">Details</string>
+    <string name="btn_trailer">Watch Trailer</string>
+    <string name="btn_my_list">+ My List</string>
+    <string name="btn_server">Server Selector</string>
+
+    <!-- Player Drawers -->
+    <string name="drawer_servers">Switch Server</string>
+    <string name="drawer_audio_dubs">Audio / Dub Languages</string>
+    <string name="drawer_subtitles">Subtitles &amp; Live Sync</string>
+    <string name="drawer_audio_boost">Audio Boost &amp; Speed</string>
+
+    <!-- Details & Dialogs -->
+    <string name="watch_trailer_1">Watch Trailer</string>
+    <string name="watch_trailer_2">HD</string>
+    <string name="rent_1">Download</string>
+    <string name="rent_2">Offline</string>
+    <string name="buy_1">Server Options</string>
+    <string name="buy_2">Auto HA</string>
+    <string name="movie">Movie</string>
+
+    <!-- Error messages -->
+    <string name="error_fragment_message">An error occurred</string>
+    <string name="dismiss_error">Dismiss</string>
+</resources>
