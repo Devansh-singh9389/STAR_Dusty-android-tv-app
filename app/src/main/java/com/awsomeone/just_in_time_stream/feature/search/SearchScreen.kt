@@ -18,13 +18,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import com.awsomeone.just_in_time_stream.ui.components.dpadThrottle
+import com.awsomeone.just_in_time_stream.ui.components.LocalIsListScrolling
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
@@ -42,6 +52,8 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
+import com.awsomeone.just_in_time_stream.core.network.api.CatalogTaxonomy
+import com.awsomeone.just_in_time_stream.core.network.api.SearchSortOption
 import com.awsomeone.just_in_time_stream.feature.detail.DownloadOptionsModal
 import com.awsomeone.just_in_time_stream.model.MediaItem
 import com.awsomeone.just_in_time_stream.repository.StardustyRepository
@@ -60,7 +72,9 @@ fun SearchScreen(
     onPlayMedia: (Long) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf("All") }
+    var selectedType by remember { mutableStateOf("All") }
+    var selectedGenre by remember { mutableStateOf("All") }
+    var selectedSort by remember { mutableStateOf(SearchSortOption.RELEVANCE) }
     var inputFocused by remember { mutableStateOf(false) }
     var voiceStatus by remember { mutableStateOf<String?>(null) }
 
@@ -70,13 +84,21 @@ fun SearchScreen(
     var contextTarget by remember { mutableStateOf<MediaItem?>(null) }
     var downloadTarget by remember { mutableStateOf<MediaItem?>(null) }
     val myListIds by StardustyRepository.myListIds.collectAsState()
+    val recentSearches by StardustyRepository.recentSearches.collectAsState()
+    val catalogItems by StardustyRepository.catalogItems.collectAsState()
 
-    LaunchedEffect(query, selectedCategory) {
-        if (query.isNotBlank()) {
-            delay(350)
+    // Exact 260 ms debounce + instant local + 3-source parallel remote search
+    LaunchedEffect(query, selectedType, selectedGenre, selectedSort, catalogItems.size) {
+        if (query.trim().length >= 2) {
+            delay(260L)
         }
         isSearching = true
-        results = StardustyRepository.searchRemote(query, selectedCategory)
+        results = StardustyRepository.searchCatalog(
+            query = query,
+            typeFilter = selectedType,
+            genreFilter = selectedGenre,
+            sort = selectedSort
+        )
         isSearching = false
     }
 
@@ -89,12 +111,16 @@ fun SearchScreen(
                 ?.firstOrNull()
             if (!spoken.isNullOrBlank()) {
                 query = spoken
+                StardustyRepository.recordRecentSearch(spoken)
                 voiceStatus = null
             }
         }
     }
 
-    val categories = remember { listOf("All", "Movies", "Series", "Bollywood", "Anime", "Downloaded Only") }
+    val types = remember {
+        listOf("All", "Movies", "Series", "Sports", "Anime", "K-Drama", "Bollywood", "Pakistani", "Downloaded Only")
+    }
+    val genres = CatalogTaxonomy.movieGenreFilterPills
 
     Column(
         modifier = Modifier
@@ -143,7 +169,7 @@ fun SearchScreen(
             ) {
                 if (query.isEmpty()) {
                     Text(
-                        text = "Search movies, series, anime across Cinemeta & Kitsu...",
+                        text = "Search TMDB, Cinemeta & live catalog (fuzzy & Roman numerals)...",
                         style = StardustyType.Body.copy(color = StardustyColors.TextMuted)
                     )
                 }
@@ -175,21 +201,84 @@ fun SearchScreen(
             Text(text = msg, style = StardustyType.Caption.copy(color = StardustyColors.BadgeGold))
         }
 
-        Spacer(Modifier.height(14.dp))
+        if (recentSearches.isNotEmpty() && query.isBlank()) {
+            Spacer(Modifier.height(10.dp))
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                item(key = "recent_label") {
+                    Text("Recent:", style = StardustyType.Caption.copy(color = StardustyColors.TextMuted))
+                }
+                items(recentSearches, key = { it }) { item ->
+                    StardustyPillButton(
+                        text = item,
+                        icon = Icons.Rounded.History,
+                        horizontalPadding = 12.dp,
+                        verticalPadding = 6.dp,
+                        onClick = { query = item }
+                    )
+                }
+                item(key = "clear_recent") {
+                    StardustyPillButton(
+                        text = "Clear History",
+                        icon = Icons.Rounded.Clear,
+                        horizontalPadding = 10.dp,
+                        verticalPadding = 6.dp,
+                        onClick = { StardustyRepository.clearRecentSearches() }
+                    )
+                }
+            }
+        }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            categories.forEach { cat ->
+        Spacer(Modifier.height(10.dp))
+
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(types) { t ->
                 StardustyPillButton(
-                    text = cat,
-                    isSelected = selectedCategory == cat,
+                    text = t,
+                    isSelected = selectedType == t,
                     horizontalPadding = 14.dp,
-                    verticalPadding = 8.dp,
-                    onClick = { selectedCategory = cat }
+                    verticalPadding = 7.dp,
+                    onClick = {
+                        selectedType = when (t) {
+                            "K-Drama" -> "K-Drama"
+                            else -> t
+                        }
+                    }
                 )
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(8.dp))
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StardustyPillButton(
+                text = "Sort: ${selectedSort.label}",
+                icon = Icons.AutoMirrored.Rounded.Sort,
+                horizontalPadding = 12.dp,
+                verticalPadding = 6.dp,
+                onClick = {
+                    val vals = SearchSortOption.entries
+                    selectedSort = vals[(vals.indexOf(selectedSort) + 1) % vals.size]
+                }
+            )
+            StardustyPillButton(
+                text = "Genre: $selectedGenre",
+                icon = Icons.Rounded.FilterList,
+                horizontalPadding = 12.dp,
+                verticalPadding = 6.dp,
+                onClick = {
+                    val idx = genres.indexOf(selectedGenre)
+                    selectedGenre = genres[(idx + 1) % genres.size]
+                }
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -215,25 +304,35 @@ fun SearchScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "No matching titles for \"$query\" in $selectedCategory.",
+                    text = "No matching titles for \"$query\" in $selectedType.",
                     style = StardustyType.Body.copy(color = StardustyColors.TextMuted)
                 )
             }
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = StardustyDimens.CardLandscapeWidth),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                contentPadding = PaddingValues(bottom = 24.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(results, key = { it.id }) { item ->
-                    LandscapeMediaCard(
-                        item = item,
-                        onClick = { onOpenDetail(item.id) },
-                        onLongPress = { contextTarget = item },
-                        onFocused = {}
-                    )
+            val gridState = rememberLazyGridState()
+            val isListScrollingState = remember { derivedStateOf { gridState.isScrollInProgress } }
+            CompositionLocalProvider(LocalIsListScrolling provides isListScrollingState) {
+                LazyVerticalGrid(
+                    state = gridState,
+                    modifier = Modifier.fillMaxSize().dpadThrottle(150L),
+                    columns = GridCells.Adaptive(minSize = StardustyDimens.CardLandscapeWidth),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    itemsIndexed(results, key = { idx, item -> "search_${item.id}_$idx" }) { _, item ->
+                        LandscapeMediaCard(
+                            item = item,
+                            onClick = {
+                                if (query.trim().length >= 2) {
+                                    StardustyRepository.recordRecentSearch(query)
+                                }
+                                onOpenDetail(item.id)
+                            },
+                            onLongPress = { contextTarget = item },
+                            onFocused = {}
+                        )
+                    }
                 }
             }
         }

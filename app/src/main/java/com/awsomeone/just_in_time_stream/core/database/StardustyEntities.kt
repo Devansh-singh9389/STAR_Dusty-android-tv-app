@@ -61,3 +61,36 @@ data class DownloadSubtitleEntity(
     val label: String,
     val localVttPath: String
 )
+
+data class WatchHistoryEntity(
+    val mediaId: Long,
+    val title: String,
+    val imdbId: String,
+    val tmdbId: Int,
+    val mediaType: String,
+    val posterUrl: String,
+    val cardUrl: String,
+    val rating: String,
+    val year: String,
+    val genresCsv: String,
+    val watchedAt: Long
+)
+
+data class TrailerHistoryEntity(
+    val mediaId: Long,
+    val title: String,
+    val imdbId: String,
+    val tmdbId: Int,
+    val mediaType: String,
+    val posterUrl: String,
+    val cardUrl: String,
+    val rating: String,
+    val year: String,
+    val youtubeKey: String,
+    val watchedAt: Long
+)
+
+data class RecentSearchEntity(
+    val query: String,
+    val searchedAt: Long
+)

@@ -2,24 +2,30 @@ package com.awsomeone.just_in_time_stream.core.network.ha
 
 import com.awsomeone.just_in_time_stream.core.network.api.HealthResponse
 import com.awsomeone.just_in_time_stream.core.network.api.RemoteConfigResponse
+import com.awsomeone.just_in_time_stream.core.network.await
 import com.awsomeone.just_in_time_stream.model.HANode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import okhttp3.Cache
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -33,7 +39,8 @@ import java.util.concurrent.TimeUnit
  */
 class HaNodeManager(
     initialOrigin: String = DEFAULT_ORIGIN,
-    val okHttpClient: OkHttpClient = createSharedOkHttpClient(),
+    cacheDir: File? = null,
+    val okHttpClient: OkHttpClient = createSharedOkHttpClient(cacheDir),
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     val json = Json {
@@ -50,6 +57,7 @@ class HaNodeManager(
     private var lastHealthyCheckMs = 0L
     private var lastConfigFetchedMs = 0L
     private val cooldownUntilMs = ConcurrentHashMap<String, Long>()
+    private val clientCache = ConcurrentHashMap<Long, OkHttpClient>()
 
     private val _remoteConfig = MutableStateFlow(RemoteConfigResponse(primaryApi = primaryOrigin))
     val remoteConfig: StateFlow<RemoteConfigResponse> = _remoteConfig.asStateFlow()
@@ -97,10 +105,11 @@ class HaNodeManager(
                             .url(url)
                             .header("Referer", "$primaryOrigin/")
                             .build()
-                        okHttpClient.newCall(req).execute().use { resp ->
+                        okHttpClient.newCall(req).await().use { resp ->
                             if (!resp.isSuccessful) return@runCatching null
-                            val body = resp.body?.string() ?: return@runCatching null
-                            json.decodeFromString<RemoteConfigResponse>(body)
+                            val body = resp.body ?: return@runCatching null
+                            @OptIn(ExperimentalSerializationApi::class)
+                            json.decodeFromStream<RemoteConfigResponse>(body.byteStream())
                         }
                     }.getOrNull()
                 }
@@ -129,34 +138,45 @@ class HaNodeManager(
     suspend fun probeAllNodes(): List<HANode> = withContext(Dispatchers.IO) {
         val origins = candidateOrigins()
         val updated = origins.mapIndexed { idx, origin ->
-            val start = clock()
-            val health = checkHealthOnce(origin)
-            val latency = (clock() - start).toInt().coerceAtLeast(1)
-            val inCooldown = isNodeInCooldown(origin)
-            if (health != null && health.status == "ok") {
-                cooldownUntilMs.remove(origin)
-                if (origin == activeOrigin) lastHealthyCheckMs = clock()
-                HANode(
-                    nodeId = health.node.ifBlank { if (idx == 0) "node-alpha" else "mirror-$idx" },
-                    status = if (origin == activeOrigin) "ONLINE · Active" else "ONLINE · Standby",
-                    latencyMs = latency,
-                    mirrorUrl = origin,
-                    isPrimary = origin == primaryOrigin,
-                    isHealthy = true
-                )
-            } else {
-                HANode(
-                    nodeId = if (idx == 0) "node-alpha" else "mirror-$idx",
-                    status = if (inCooldown) "COOLDOWN (45s)" else "UNREACHABLE",
-                    latencyMs = latency,
-                    mirrorUrl = origin,
-                    isPrimary = origin == primaryOrigin,
-                    isHealthy = false
-                )
+            async {
+                val start = clock()
+                val health = checkHealthOnce(origin)
+                val latency = (clock() - start).toInt().coerceAtLeast(1)
+                val inCooldown = isNodeInCooldown(origin)
+                if (health != null && health.status == "ok") {
+                    cooldownUntilMs.remove(origin)
+                    if (origin == activeOrigin) lastHealthyCheckMs = clock()
+                    HANode(
+                        nodeId = health.node.ifBlank { if (idx == 0) "node-alpha" else "mirror-$idx" },
+                        status = if (origin == activeOrigin) "ONLINE · Active" else "ONLINE · Standby",
+                        latencyMs = latency,
+                        mirrorUrl = origin,
+                        isPrimary = origin == primaryOrigin,
+                        isHealthy = true
+                    )
+                } else {
+                    HANode(
+                        nodeId = if (idx == 0) "node-alpha" else "mirror-$idx",
+                        status = if (inCooldown) "COOLDOWN (45s)" else "UNREACHABLE",
+                        latencyMs = latency,
+                        mirrorUrl = origin,
+                        isPrimary = origin == primaryOrigin,
+                        isHealthy = false
+                    )
+                }
             }
-        }
+        }.awaitAll()
         _haNodes.value = updated
         updated
+    }
+
+    private fun getClientForTimeout(timeoutMs: Long): OkHttpClient {
+        return clientCache.getOrPut(timeoutMs) {
+            okHttpClient.newBuilder()
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .build()
+        }
     }
 
     /**
@@ -186,10 +206,7 @@ class HaNodeManager(
             cfg.timeoutMs.coerceIn(250, 3000).toLong()
         }
 
-        val client = okHttpClient.newBuilder()
-            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-            .build()
+        val client = getClientForTimeout(timeoutMs)
 
         val ordered = buildOrderedOrigins(origins)
         var lastError: Throwable? = null
@@ -202,7 +219,7 @@ class HaNodeManager(
                 .header("Accept", "application/json")
                 .build()
             try {
-                client.newCall(req).execute().use { resp ->
+                client.newCall(req).await().use { resp ->
                     if (resp.code in FAILOVER_STATUS_CODES) {
                         markCooldown(origin)
                         lastError = IOException("HTTP ${resp.code} from $origin")
@@ -235,21 +252,19 @@ class HaNodeManager(
         return "$base$path"
     }
 
-    private fun checkHealthOnce(origin: String): HealthResponse? {
+    private suspend fun checkHealthOnce(origin: String): HealthResponse? {
         return runCatching {
-            val client = okHttpClient.newBuilder()
-                .callTimeout(HEALTH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                .readTimeout(HEALTH_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-                .build()
+            val client = getClientForTimeout(HEALTH_TIMEOUT_MS)
             val req = Request.Builder()
                 .url("$origin/health")
                 .header("Cache-Control", "no-store")
                 .header("Referer", "$primaryOrigin/")
                 .build()
-            client.newCall(req).execute().use { resp ->
+            client.newCall(req).await().use { resp ->
                 if (!resp.isSuccessful) return@runCatching null
-                val body = resp.body?.string() ?: return@runCatching null
-                json.decodeFromString<HealthResponse>(body)
+                val body = resp.body ?: return@runCatching null
+                @OptIn(ExperimentalSerializationApi::class)
+                json.decodeFromStream<HealthResponse>(body.byteStream())
             }
         }.getOrNull()
     }
@@ -297,12 +312,29 @@ class HaNodeManager(
         const val PREFLIGHT_CACHE_MS = 20_000L
         const val COOLDOWN_MS = 45_000L
         const val HEAVY_TIMEOUT_MS = 12_000L
+        const val DEFAULT_HTTP_CACHE_SIZE_BYTES = 50L * 1024 * 1024 // 50 MB
         val FAILOVER_STATUS_CODES = setOf(451, 502, 503, 504)
 
-        fun createSharedOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(5, 5, TimeUnit.MINUTES))
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .build()
+        fun createSharedOkHttpClient(
+            cacheDir: File? = null,
+            maxCacheSizeBytes: Long = DEFAULT_HTTP_CACHE_SIZE_BYTES
+        ): OkHttpClient {
+            val dispatcher = Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 16
+            }
+            val builder = OkHttpClient.Builder()
+                .dispatcher(dispatcher)
+                .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+                .connectTimeout(4, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+
+            if (cacheDir != null) {
+                val httpCacheDir = File(cacheDir, "http_cache").apply { mkdirs() }
+                builder.cache(Cache(httpCacheDir, maxCacheSizeBytes))
+            }
+
+            return builder.build()
+        }
     }
 }

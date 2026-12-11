@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -27,7 +28,11 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import com.awsomeone.just_in_time_stream.ui.components.dpadThrottle
 import androidx.compose.runtime.collectAsState
+import com.awsomeone.just_in_time_stream.ui.components.LocalIsListScrolling
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -192,18 +197,24 @@ fun OfflineVaultScreen(
                 )
             }
         } else {
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(bottom = 24.dp)
-            ) {
-                items(filtered, key = { it.id }) { dl ->
-                    VaultDownloadRow(
-                        item = dl,
-                        onPlay = { onPlayOffline(dl.mediaId) },
-                        onTogglePause = { StardustyRepository.togglePauseItem(dl.id) },
-                        onMoveToTop = { StardustyRepository.moveToTop(dl.id) },
-                        onRemove = { StardustyRepository.cancelOrDeleteDownload(dl.id) }
-                    )
+            val listState = rememberLazyListState()
+            val isListScrollingState = remember { derivedStateOf { listState.isScrollInProgress } }
+            CompositionLocalProvider(LocalIsListScrolling provides isListScrollingState) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.dpadThrottle(150L),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    items(filtered, key = { it.id }) { dl ->
+                        VaultDownloadRow(
+                            item = dl,
+                            onPlay = { onPlayOffline(dl.mediaId) },
+                            onTogglePause = { StardustyRepository.togglePauseItem(dl.id) },
+                            onMoveToTop = { StardustyRepository.moveToTop(dl.id) },
+                            onRemove = { StardustyRepository.cancelOrDeleteDownload(dl.id) }
+                        )
+                    }
                 }
             }
         }
@@ -219,6 +230,10 @@ private fun VaultDownloadRow(
     onMoveToTop: () -> Unit,
     onRemove: () -> Unit
 ) {
+    var isImageLoaded by remember(item.thumbnailUrl) { mutableStateOf(false) }
+    val parentIsScrollingState = LocalIsListScrolling.current
+    val imageModel = if (isImageLoaded || !parentIsScrollingState.value) item.thumbnailUrl else null
+
     val isActive = item.status == DownloadStatus.DOWNLOADING || item.status == DownloadStatus.PAUSED
     val shape = RoundedCornerShape(12.dp)
 
@@ -235,9 +250,10 @@ private fun VaultDownloadRow(
             verticalAlignment = Alignment.CenterVertically
         ) {
             AsyncImage(
-                model = item.thumbnailUrl,
+                model = imageModel,
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
+                onSuccess = { isImageLoaded = true },
                 modifier = Modifier
                     .width(144.dp)
                     .height(81.dp)

@@ -23,6 +23,7 @@ import com.awsomeone.just_in_time_stream.R
 import com.awsomeone.just_in_time_stream.StardustyTvApp
 import com.awsomeone.just_in_time_stream.core.database.DownloadJobEntity
 import com.awsomeone.just_in_time_stream.core.database.DownloadSubtitleEntity
+import com.awsomeone.just_in_time_stream.core.network.await
 import com.awsomeone.just_in_time_stream.core.model.DeviceTier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -138,7 +139,7 @@ object StardustyDownloadRuntime {
             val fullUrl = app.stardustyApi.resolveMediaUrl(rawUrl)
             runCatching {
                 val req = Request.Builder().url(fullUrl).header("Referer", "https://stardusty.net/").build()
-                app.haNodeManager.okHttpClient.newCall(req).execute().use { resp ->
+                app.haNodeManager.okHttpClient.newCall(req).await().use { resp ->
                     if (resp.isSuccessful) {
                         val vttBody = resp.body?.string() ?: return@use
                         val outFile = File(vttDir, "$lang.vtt")

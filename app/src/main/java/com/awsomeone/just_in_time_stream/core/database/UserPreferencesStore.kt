@@ -22,7 +22,8 @@ data class UserPreferences(
     val networkRule: NetworkRule = NetworkRule.WIFI_AND_ETHERNET,
     val performanceOverride: PerformanceOverride = PerformanceOverride.AUTO,
     val audioBoost: Float = 2.2f,
-    val subtitleScale: String = "Medium"
+    val subtitleScale: String = "Medium",
+    val selectedMarketCode: String = "GLOBAL"
 )
 
 class UserPreferencesStore(private val context: Context) {
@@ -36,6 +37,7 @@ class UserPreferencesStore(private val context: Context) {
         val PERF_OVERRIDE = stringPreferencesKey("perf_override")
         val AUDIO_BOOST = floatPreferencesKey("audio_boost")
         val SUB_SCALE = stringPreferencesKey("sub_scale")
+        val SELECTED_MARKET = stringPreferencesKey("selected_market")
     }
 
     val preferences: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -53,7 +55,8 @@ class UserPreferencesStore(private val context: Context) {
                 PerformanceOverride.valueOf(prefs[Keys.PERF_OVERRIDE] ?: PerformanceOverride.AUTO.name)
             }.getOrDefault(PerformanceOverride.AUTO),
             audioBoost = prefs[Keys.AUDIO_BOOST] ?: 2.2f,
-            subtitleScale = prefs[Keys.SUB_SCALE] ?: "Medium"
+            subtitleScale = prefs[Keys.SUB_SCALE] ?: "Medium",
+            selectedMarketCode = prefs[Keys.SELECTED_MARKET] ?: "GLOBAL"
         )
     }
 
@@ -87,5 +90,9 @@ class UserPreferencesStore(private val context: Context) {
 
     suspend fun setSubtitleScale(scale: String) {
         context.dataStore.edit { it[Keys.SUB_SCALE] = scale }
+    }
+
+    suspend fun setSelectedMarketCode(code: String) {
+        context.dataStore.edit { it[Keys.SELECTED_MARKET] = code }
     }
 }

@@ -78,6 +78,7 @@ dependencies {
     implementation(libs.coil3.network.okhttp)
 
     implementation(libs.okhttp)
+    implementation(libs.okhttp.dnsoverhttps)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.profileinstaller)

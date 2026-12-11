@@ -16,9 +16,26 @@ interface WatchProgressDao {
 
 interface WatchlistDao {
     fun observeIds(): Flow<List<Long>>
+    fun observeItems(): Flow<List<WatchlistEntity>>
     suspend fun isSaved(mediaId: Long): Boolean
     suspend fun insert(entity: WatchlistEntity)
     suspend fun delete(mediaId: Long)
+}
+
+interface WatchHistoryDao {
+    fun observeWatchHistory(): Flow<List<WatchHistoryEntity>>
+    suspend fun upsert(entity: WatchHistoryEntity)
+}
+
+interface TrailerHistoryDao {
+    fun observeTrailerHistory(): Flow<List<TrailerHistoryEntity>>
+    suspend fun upsert(entity: TrailerHistoryEntity)
+}
+
+interface RecentSearchDao {
+    fun observeRecentSearches(): Flow<List<String>>
+    suspend fun record(query: String)
+    suspend fun clear()
 }
 
 interface DownloadDao {
@@ -38,17 +55,24 @@ interface DownloadDao {
  * Lightweight SQLite WAL database with reactive StateFlow observers (zero KSP/codegen overhead).
  */
 class StardustyDatabase private constructor(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "stardusty_tv.db", null, 1) {
+    SQLiteOpenHelper(context.applicationContext, "stardusty_tv.db", null, 2) {
 
     private val watchProgressFlow = MutableStateFlow<List<WatchProgressEntity>>(emptyList())
     private val watchlistIdsFlow = MutableStateFlow<List<Long>>(emptyList())
+    private val watchlistItemsFlow = MutableStateFlow<List<WatchlistEntity>>(emptyList())
     private val downloadJobsFlow = MutableStateFlow<List<DownloadJobEntity>>(emptyList())
+    private val watchHistoryFlow = MutableStateFlow<List<WatchHistoryEntity>>(emptyList())
+    private val trailerHistoryFlow = MutableStateFlow<List<TrailerHistoryEntity>>(emptyList())
+    private val recentSearchesFlow = MutableStateFlow<List<String>>(emptyList())
 
     init {
         setWriteAheadLoggingEnabled(true)
         refreshWatchProgress()
         refreshWatchlist()
         refreshDownloads()
+        refreshWatchHistory()
+        refreshTrailerHistory()
+        refreshRecentSearches()
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -127,13 +151,51 @@ class StardustyDatabase private constructor(context: Context) :
             )
             """.trimIndent()
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS watch_history (
+                mediaId INTEGER PRIMARY KEY,
+                title TEXT NOT NULL,
+                imdbId TEXT NOT NULL,
+                tmdbId INTEGER NOT NULL,
+                mediaType TEXT NOT NULL,
+                posterUrl TEXT NOT NULL,
+                cardUrl TEXT NOT NULL,
+                rating TEXT NOT NULL,
+                year TEXT NOT NULL,
+                genresCsv TEXT NOT NULL,
+                watchedAt INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS trailer_history (
+                mediaId INTEGER PRIMARY KEY,
+                title TEXT NOT NULL,
+                imdbId TEXT NOT NULL,
+                tmdbId INTEGER NOT NULL,
+                mediaType TEXT NOT NULL,
+                posterUrl TEXT NOT NULL,
+                cardUrl TEXT NOT NULL,
+                rating TEXT NOT NULL,
+                year TEXT NOT NULL,
+                youtubeKey TEXT NOT NULL,
+                watchedAt INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS recent_searches (
+                query TEXT PRIMARY KEY,
+                searchedAt INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS watch_progress")
-        db.execSQL("DROP TABLE IF EXISTS watchlist")
-        db.execSQL("DROP TABLE IF EXISTS download_jobs")
-        db.execSQL("DROP TABLE IF EXISTS download_subtitles")
         onCreate(db)
     }
 
@@ -166,6 +228,7 @@ class StardustyDatabase private constructor(context: Context) :
 
     fun watchlistDao(): WatchlistDao = object : WatchlistDao {
         override fun observeIds(): Flow<List<Long>> = watchlistIdsFlow.asStateFlow()
+        override fun observeItems(): Flow<List<WatchlistEntity>> = watchlistItemsFlow.asStateFlow()
 
         override suspend fun isSaved(mediaId: Long): Boolean = mediaId in watchlistIdsFlow.value
 
@@ -330,12 +393,156 @@ class StardustyDatabase private constructor(context: Context) :
         watchProgressFlow.value = list
     }
 
-    private fun refreshWatchlist() {
-        val list = mutableListOf<Long>()
-        readableDatabase.rawQuery("SELECT mediaId FROM watchlist", null).use { c ->
-            while (c.moveToNext()) list += c.getLong(0)
+    fun watchHistoryDao(): WatchHistoryDao = object : WatchHistoryDao {
+        override fun observeWatchHistory(): Flow<List<WatchHistoryEntity>> = watchHistoryFlow.asStateFlow()
+
+        override suspend fun upsert(entity: WatchHistoryEntity) {
+            val cv = ContentValues().apply {
+                put("mediaId", entity.mediaId)
+                put("title", entity.title)
+                put("imdbId", entity.imdbId)
+                put("tmdbId", entity.tmdbId)
+                put("mediaType", entity.mediaType)
+                put("posterUrl", entity.posterUrl)
+                put("cardUrl", entity.cardUrl)
+                put("rating", entity.rating)
+                put("year", entity.year)
+                put("genresCsv", entity.genresCsv)
+                put("watchedAt", entity.watchedAt)
+            }
+            writableDatabase.insertWithOnConflict("watch_history", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            refreshWatchHistory()
         }
-        watchlistIdsFlow.value = list
+    }
+
+    fun trailerHistoryDao(): TrailerHistoryDao = object : TrailerHistoryDao {
+        override fun observeTrailerHistory(): Flow<List<TrailerHistoryEntity>> = trailerHistoryFlow.asStateFlow()
+
+        override suspend fun upsert(entity: TrailerHistoryEntity) {
+            val cv = ContentValues().apply {
+                put("mediaId", entity.mediaId)
+                put("title", entity.title)
+                put("imdbId", entity.imdbId)
+                put("tmdbId", entity.tmdbId)
+                put("mediaType", entity.mediaType)
+                put("posterUrl", entity.posterUrl)
+                put("cardUrl", entity.cardUrl)
+                put("rating", entity.rating)
+                put("year", entity.year)
+                put("youtubeKey", entity.youtubeKey)
+                put("watchedAt", entity.watchedAt)
+            }
+            writableDatabase.insertWithOnConflict("trailer_history", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            refreshTrailerHistory()
+        }
+    }
+
+    fun recentSearchDao(): RecentSearchDao = object : RecentSearchDao {
+        override fun observeRecentSearches(): Flow<List<String>> = recentSearchesFlow.asStateFlow()
+
+        override suspend fun record(query: String) {
+            val trimmed = query.trim()
+            if (trimmed.length < 2) return
+            val cv = ContentValues().apply {
+                put("query", trimmed)
+                put("searchedAt", System.currentTimeMillis())
+            }
+            writableDatabase.insertWithOnConflict("recent_searches", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            writableDatabase.execSQL(
+                "DELETE FROM recent_searches WHERE query NOT IN (SELECT query FROM recent_searches ORDER BY searchedAt DESC LIMIT 8)"
+            )
+            refreshRecentSearches()
+        }
+
+        override suspend fun clear() {
+            writableDatabase.delete("recent_searches", null, null)
+            refreshRecentSearches()
+        }
+    }
+
+    private fun refreshWatchlist() {
+        val ids = mutableListOf<Long>()
+        val items = mutableListOf<WatchlistEntity>()
+        readableDatabase.rawQuery(
+            "SELECT mediaId, title, imdbId, mediaType, cardUrl, addedAt FROM watchlist ORDER BY addedAt DESC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getLong(0)
+                ids += id
+                items += WatchlistEntity(
+                    mediaId = id,
+                    title = c.getString(1),
+                    imdbId = c.getString(2),
+                    mediaType = c.getString(3),
+                    cardUrl = c.getString(4),
+                    addedAt = c.getLong(5)
+                )
+            }
+        }
+        watchlistIdsFlow.value = ids
+        watchlistItemsFlow.value = items
+    }
+
+    private fun refreshWatchHistory() {
+        val list = mutableListOf<WatchHistoryEntity>()
+        readableDatabase.rawQuery(
+            "SELECT mediaId, title, imdbId, tmdbId, mediaType, posterUrl, cardUrl, rating, year, genresCsv, watchedAt FROM watch_history ORDER BY watchedAt DESC LIMIT 30",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list += WatchHistoryEntity(
+                    mediaId = c.getLong(0),
+                    title = c.getString(1),
+                    imdbId = c.getString(2),
+                    tmdbId = c.getInt(3),
+                    mediaType = c.getString(4),
+                    posterUrl = c.getString(5),
+                    cardUrl = c.getString(6),
+                    rating = c.getString(7),
+                    year = c.getString(8),
+                    genresCsv = c.getString(9),
+                    watchedAt = c.getLong(10)
+                )
+            }
+        }
+        watchHistoryFlow.value = list
+    }
+
+    private fun refreshTrailerHistory() {
+        val list = mutableListOf<TrailerHistoryEntity>()
+        readableDatabase.rawQuery(
+            "SELECT mediaId, title, imdbId, tmdbId, mediaType, posterUrl, cardUrl, rating, year, youtubeKey, watchedAt FROM trailer_history ORDER BY watchedAt DESC LIMIT 20",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                list += TrailerHistoryEntity(
+                    mediaId = c.getLong(0),
+                    title = c.getString(1),
+                    imdbId = c.getString(2),
+                    tmdbId = c.getInt(3),
+                    mediaType = c.getString(4),
+                    posterUrl = c.getString(5),
+                    cardUrl = c.getString(6),
+                    rating = c.getString(7),
+                    year = c.getString(8),
+                    youtubeKey = c.getString(9),
+                    watchedAt = c.getLong(10)
+                )
+            }
+        }
+        trailerHistoryFlow.value = list
+    }
+
+    private fun refreshRecentSearches() {
+        val list = mutableListOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT query FROM recent_searches ORDER BY searchedAt DESC LIMIT 8",
+            null
+        ).use { c ->
+            while (c.moveToNext()) list += c.getString(0)
+        }
+        recentSearchesFlow.value = list
     }
 
     private fun refreshDownloads() {

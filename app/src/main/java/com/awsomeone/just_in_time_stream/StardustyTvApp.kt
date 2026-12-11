@@ -42,7 +42,7 @@ class StardustyTvApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         detectedTier = DeviceTierDetector.detect(this)
-        haNodeManager = HaNodeManager()
+        haNodeManager = HaNodeManager(cacheDir = cacheDir)
         stardustyApi = StardustyApiService(haNodeManager)
         catalogClient = CatalogMetadataClient(
             http = haNodeManager.okHttpClient,

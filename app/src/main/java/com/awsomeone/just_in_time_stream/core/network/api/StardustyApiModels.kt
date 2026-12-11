@@ -39,24 +39,135 @@ data class TmdbItemDto(
     @SerialName("media_type") val mediaType: String? = null,
     val title: String? = null,
     val name: String? = null,
+    @SerialName("original_title") val originalTitle: String? = null,
+    @SerialName("original_name") val originalName: String? = null,
     val overview: String? = null,
     @SerialName("backdrop_path") val backdropPath: String? = null,
     @SerialName("poster_path") val posterPath: String? = null,
     @SerialName("genre_ids") val genreIds: List<Int> = emptyList(),
     @SerialName("release_date") val releaseDate: String? = null,
     @SerialName("first_air_date") val firstAirDate: String? = null,
+    @SerialName("last_air_date") val lastAirDate: String? = null,
     @SerialName("vote_average") val voteAverage: Double = 0.0,
-    @SerialName("catalog_status") val catalogStatus: String? = null
+    @SerialName("vote_count") val voteCount: Int = 0,
+    val popularity: Double = 0.0,
+    val adult: Boolean = false,
+    @SerialName("original_language") val originalLanguage: String? = null,
+    @SerialName("origin_country") val originCountry: List<String> = emptyList(),
+    @SerialName("catalog_status") val catalogStatus: String? = null,
+    @SerialName("catalog_date") val catalogDate: String? = null,
+    @SerialName("catalog_note") val catalogNote: String? = null
 )
 
 @Serializable
 data class TmdbListResponse(
-    val results: List<TmdbItemDto> = emptyList()
+    val page: Int = 1,
+    val results: List<TmdbItemDto> = emptyList(),
+    @SerialName("total_pages") val totalPages: Int = 1,
+    @SerialName("total_results") val totalResults: Int = 0
+)
+
+@Serializable
+data class TmdbFindResponse(
+    @SerialName("tv_results") val tvResults: List<TmdbItemDto> = emptyList(),
+    @SerialName("movie_results") val movieResults: List<TmdbItemDto> = emptyList()
+)
+
+@Serializable
+data class TmdbSeasonSummaryDto(
+    @SerialName("season_number") val seasonNumber: Int = 1,
+    @SerialName("episode_count") val episodeCount: Int = 0,
+    val name: String? = null,
+    @SerialName("poster_path") val posterPath: String? = null
+)
+
+@Serializable
+data class TmdbGenreDto(
+    val id: Int = 0,
+    val name: String = ""
+)
+
+@Serializable
+data class TmdbCountryDto(
+    @SerialName("iso_3166_1") val iso: String = "",
+    val name: String = ""
+)
+
+@Serializable
+data class TmdbTvDetailsResponse(
+    val id: Long = 0L,
+    val name: String? = null,
+    val overview: String? = null,
+    @SerialName("backdrop_path") val backdropPath: String? = null,
+    @SerialName("poster_path") val posterPath: String? = null,
+    @SerialName("number_of_seasons") val numberOfSeasons: Int = 1,
+    @SerialName("origin_country") val originCountry: List<String> = emptyList(),
+    @SerialName("original_language") val originalLanguage: String? = null,
+    val genres: List<TmdbGenreDto> = emptyList(),
+    val seasons: List<TmdbSeasonSummaryDto> = emptyList(),
+    @SerialName("episode_run_time") val episodeRunTime: List<Int> = emptyList()
+)
+
+@Serializable
+data class TmdbMovieDetailsResponse(
+    val id: Long = 0L,
+    val title: String? = null,
+    val overview: String? = null,
+    @SerialName("backdrop_path") val backdropPath: String? = null,
+    @SerialName("poster_path") val posterPath: String? = null,
+    val runtime: Int? = null,
+    @SerialName("imdb_id") val imdbId: String? = null,
+    @SerialName("original_language") val originalLanguage: String? = null,
+    @SerialName("production_countries") val productionCountries: List<TmdbCountryDto> = emptyList(),
+    val genres: List<TmdbGenreDto> = emptyList()
+)
+
+@Serializable
+data class TmdbSeasonDetailResponse(
+    @SerialName("season_number") val seasonNumber: Int = 1,
+    val episodes: List<TmdbEpisodeDto> = emptyList()
+)
+
+@Serializable
+data class TmdbEpisodeDto(
+    val id: Long = 0L,
+    @SerialName("season_number") val seasonNumber: Int = 1,
+    @SerialName("episode_number") val episodeNumber: Int = 1,
+    val name: String? = null,
+    val overview: String? = null,
+    val runtime: Int? = null,
+    @SerialName("air_date") val airDate: String? = null,
+    @SerialName("still_path") val stillPath: String? = null
+)
+
+@Serializable
+data class TmdbImageAssetDto(
+    @SerialName("file_path") val filePath: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
+    @SerialName("iso_639_1") val iso6391: String? = null
+)
+
+@Serializable
+data class TmdbImagesResponse(
+    val backdrops: List<TmdbImageAssetDto> = emptyList(),
+    val posters: List<TmdbImageAssetDto> = emptyList(),
+    val logos: List<TmdbImageAssetDto> = emptyList()
 )
 
 @Serializable
 data class TitleLogoResponse(
     @SerialName("logo_path") val logoPath: String? = null
+)
+
+@Serializable
+data class TrailerResponse(
+    val key: String? = null
+)
+
+@Serializable
+data class ResolveYoutubeResponse(
+    val youtubeId: String = ""
 )
 
 @Serializable
@@ -159,8 +270,12 @@ data class CinemetaMetaDto(
     val year: JsonElement? = null,
     val imdbRating: String? = null,
     val runtime: String? = null,
+    val country: String? = null,
     val genres: List<String> = emptyList(),
     @SerialName("genre") val genreAlt: List<String> = emptyList(),
+    val cast: List<String> = emptyList(),
+    val director: List<String> = emptyList(),
+    val released: String? = null,
     val videos: List<CinemetaVideoDto> = emptyList()
 ) {
     val resolvedGenres: List<String> get() = genres.ifEmpty { genreAlt }

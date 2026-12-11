@@ -65,7 +65,7 @@ fun QuickContextMenuDialog(
                 maxLines = 1
             )
             Text(
-                text = "${item.year} · ${item.duration} · ★ ${item.rating}",
+                text = item.displayMetadata,
                 style = StardustyType.Caption
             )
             Spacer(Modifier.height(4.dp))

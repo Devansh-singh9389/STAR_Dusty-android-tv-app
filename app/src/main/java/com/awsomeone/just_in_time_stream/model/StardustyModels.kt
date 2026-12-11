@@ -29,26 +29,52 @@ data class MediaItem(
     val imdbId: String = "",
     val title: String,
     val type: MediaType = MediaType.MOVIE,
-    val rating: String = "8.5",
-    val year: String = "2024",
-    val duration: String = "2h 15m",
-    val ageRating: String = "PG-13",
-    val genres: List<String> = listOf("Sci-Fi", "Action"),
+    val rating: String = "",
+    val year: String = "",
+    val duration: String = "",
+    val ageRating: String = "",
+    val genres: List<String> = emptyList(),
     val synopsis: String = "",
     val cardImageUrl: String = "",
     val posterImageUrl: String = "",
     val backgroundImageUrl: String = "",
     val logoUrl: String = "",
-    val has4K: Boolean = true,
-    val hasHindiDub: Boolean = true,
+    val has4K: Boolean = false,
+    val hasHindiDub: Boolean = false,
     val isDownloaded: Boolean = false,
     val isNewEpisode: Boolean = false,
     val isComingSoon: Boolean = false,
     val watchProgressPercent: Int = 0,
     val seasonCount: Int = 1,
     val episodes: List<Episode> = emptyList(),
-    val videoUrl: String = "https://commondatastorage.googleapis.com/android-tv/Sample%20videos/Zeitgeist/Zeitgeist%202010_%20Year%20in%20Review.mp4"
-) : Serializable
+    val videoUrl: String = "https://commondatastorage.googleapis.com/android-tv/Sample%20videos/Zeitgeist/Zeitgeist%202010_%20Year%20in%20Review.mp4",
+    val popularity: Double = 0.0,
+    val releaseDate: String = "",
+    val voteCount: Int = 0,
+    val matchScore: Int = 85,
+    val category: String = "",
+    val originalLanguage: String = "",
+    val originCountries: List<String> = emptyList(),
+    val recommendationMarkets: List<String> = emptyList(),
+    val catalogStatus: String? = null,
+    val catalogStatusDate: String? = null,
+    val badge: String? = null,
+    val ottPlatform: String? = null,
+    val isLive: Boolean = false,
+    val cast: List<String> = emptyList(),
+    val director: String = ""
+) : Serializable {
+    val isRealTmdb: Boolean
+        get() = tmdbId in 1 until 90_000_000
+
+    val numericRating: Double
+        get() = rating.toDoubleOrNull() ?: 0.0
+
+    val displayMetadata: String
+        get() = listOf(rating, year, duration, ageRating)
+            .filter { it.isNotBlank() }
+            .joinToString(" · ")
+}
 
 @Immutable
 data class Episode(
@@ -59,6 +85,7 @@ data class Episode(
     val duration: String,
     val synopsis: String = "",
     val thumbnailUrl: String = "",
+    val airDate: String = "",
     val isDownloaded: Boolean = false,
     val downloadProgress: Int = 0,
     val watchProgressPercent: Int = 0

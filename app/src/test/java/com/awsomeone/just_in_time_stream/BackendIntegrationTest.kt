@@ -1,6 +1,7 @@
 package com.awsomeone.just_in_time_stream
 
 import com.awsomeone.just_in_time_stream.core.media.subtitle.SubtitleTimingWrapper
+import com.awsomeone.just_in_time_stream.core.network.api.CatalogStore
 import com.awsomeone.just_in_time_stream.core.network.api.CinemetaCatalogResponse
 import com.awsomeone.just_in_time_stream.core.network.api.DubLanguagesResponse
 import com.awsomeone.just_in_time_stream.core.network.api.ResolveStreamResponse
@@ -140,11 +141,11 @@ class BackendIntegrationTest {
     }
 
     @Test
-    fun curatedCatalog_containsAllRegionalAndOttSections() {
-        assertTrue(StardustyCuratedCatalog.heroItems.size >= 5)
-        assertTrue(StardustyCuratedCatalog.bollywoodItems.isNotEmpty())
-        assertTrue(StardustyCuratedCatalog.pakistaniItems.isNotEmpty())
-        assertTrue(StardustyCuratedCatalog.ottPlatforms.size >= 7)
-        assertTrue(StardustyCuratedCatalog.studios.size >= 10)
+    fun catalogStore_startsEmptyAndHas40Markets45OttAnd10Studios() {
+        val store = CatalogStore()
+        assertTrue(store.snapshot().isEmpty())
+        assertTrue(StardustyCuratedCatalog.markets.size >= 41) // GLOBAL + 40 countries
+        assertTrue(StardustyCuratedCatalog.ottPlatforms.size >= 45)
+        assertEquals(10, StardustyCuratedCatalog.studios.size)
     }
 }

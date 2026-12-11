@@ -1,5 +1,6 @@
 package com.awsomeone.just_in_time_stream.ui.components
 
+import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -19,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -85,6 +87,50 @@ fun Modifier.dpadLongPressHandler(
         } else {
             false
         }
+    }
+}
+
+/**
+ * Prevents D-pad key event runaway/backlog on Android TV when holding down directional keys:
+ * - Up / Down (vertical shelf movement): 0.5s (500ms) interval
+ * - Left / Right (horizontal card movement): 0.3s (300ms) interval
+ * - KeyUp is never blocked, ensuring zero key runaway when the finger is lifted.
+ */
+@Composable
+fun Modifier.dpadNavigationThrottle(
+    verticalThrottleMs: Long = 500L,
+    horizontalThrottleMs: Long = 300L
+): Modifier {
+    val lastMoveTimes = remember { HashMap<Int, Long>() }
+
+    return this.onPreviewKeyEvent { event ->
+        val native = event.nativeKeyEvent
+        val keyCode = native.keyCode
+
+        // ALWAYS pass KeyUp so Android OS clears key repeat state instantly
+        if (event.type == KeyEventType.KeyUp) {
+            lastMoveTimes.remove(keyCode)
+            return@onPreviewKeyEvent false
+        }
+
+        val isVertical = keyCode == KeyEvent.KEYCODE_DPAD_DOWN || keyCode == KeyEvent.KEYCODE_DPAD_UP
+        val isHorizontal = keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+
+        if ((isVertical || isHorizontal) && event.type == KeyEventType.KeyDown) {
+            val limitMs = if (isVertical) verticalThrottleMs else horizontalThrottleMs
+            val now = System.currentTimeMillis()
+
+            if (native.repeatCount > 0) {
+                val lastTime = lastMoveTimes[keyCode] ?: 0L
+                if (now - lastTime < limitMs) {
+                    return@onPreviewKeyEvent true
+                }
+                lastMoveTimes[keyCode] = now
+            } else {
+                lastMoveTimes[keyCode] = now
+            }
+        }
+        false
     }
 }
 
@@ -176,5 +222,24 @@ fun MicroBadge(
             style = StardustyType.MicroBadge.copy(color = contentColor),
             maxLines = 1
         )
+    }
+}
+
+fun Modifier.dpadThrottle(throttleMs: Long = 150L): Modifier = composed {
+    val lastEventTime = remember { mutableLongStateOf(0L) }
+    this.onPreviewKeyEvent { event ->
+        if (event.type == KeyEventType.KeyDown) {
+            val keyCode = event.nativeKeyEvent.keyCode
+            if (keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_DOWN || 
+                keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                
+                val now = SystemClock.uptimeMillis()
+                if (now - lastEventTime.longValue < throttleMs) {
+                    return@onPreviewKeyEvent true
+                }
+                lastEventTime.longValue = now
+            }
+        }
+        false
     }
 }

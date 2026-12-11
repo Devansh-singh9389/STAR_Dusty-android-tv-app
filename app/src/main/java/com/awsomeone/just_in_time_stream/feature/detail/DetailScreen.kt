@@ -1,5 +1,7 @@
 package com.awsomeone.just_in_time_stream.feature.detail
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,7 +16,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import com.awsomeone.just_in_time_stream.ui.components.dpadThrottle
+import com.awsomeone.just_in_time_stream.ui.components.LocalIsListScrolling
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -33,6 +41,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,6 +50,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -48,6 +58,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import com.awsomeone.just_in_time_stream.model.Episode
+import com.awsomeone.just_in_time_stream.model.MediaItem
 import com.awsomeone.just_in_time_stream.model.MediaType
 import com.awsomeone.just_in_time_stream.repository.StardustyRepository
 import com.awsomeone.just_in_time_stream.ui.components.EpisodeCard
@@ -57,6 +68,7 @@ import com.awsomeone.just_in_time_stream.ui.components.StardustyPillButton
 import com.awsomeone.just_in_time_stream.ui.theme.StardustyColors
 import com.awsomeone.just_in_time_stream.ui.theme.StardustyDimens
 import com.awsomeone.just_in_time_stream.ui.theme.StardustyType
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -65,8 +77,11 @@ fun DetailScreen(
     onBack: () -> Unit,
     onPlay: (Long, Boolean, Int, Int) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var item by remember(mediaId) { mutableStateOf(StardustyRepository.findMediaById(mediaId)) }
     var isLoadingDetail by remember(mediaId) { mutableStateOf(true) }
+    var isLoadingSeason by remember(mediaId) { mutableStateOf(false) }
 
     LaunchedEffect(mediaId) {
         isLoadingDetail = true
@@ -76,15 +91,28 @@ fun DetailScreen(
 
     val myListIds by StardustyRepository.myListIds.collectAsState()
     val preferredServerId by StardustyRepository.preferredServerId.collectAsState()
-    val homeBundle by StardustyRepository.homeCatalog.collectAsState()
+    val catalogItems by StardustyRepository.catalogItems.collectAsState()
     val isInMyList = item.id in myListIds
 
-    val seasons = remember(item.episodes) {
-        item.episodes.map { it.seasonNumber }.distinct().sorted().ifEmpty { listOf(1) }
+    val seasons = remember(item.episodes, item.seasonCount) {
+        val fromEps = item.episodes.map { it.seasonNumber }.distinct()
+        val fromCount = if (item.type == MediaType.SERIES && item.seasonCount > 0) {
+            (1..item.seasonCount).toList()
+        } else emptyList()
+        (fromEps + fromCount).distinct().sorted().ifEmpty { listOf(1) }
     }
-    var selectedSeason by remember(seasons) { mutableIntStateOf(seasons.first()) }
+    var selectedSeason by remember(mediaId) { mutableIntStateOf(seasons.first()) }
     val seasonEpisodes = remember(item.episodes, selectedSeason) {
         item.episodes.filter { it.seasonNumber == selectedSeason }
+    }
+
+    // On-demand season loader (Pn) when user picks a season > 6 not yet fetched
+    LaunchedEffect(selectedSeason, item.id) {
+        if (item.type == MediaType.SERIES && selectedSeason > 0 && seasonEpisodes.isEmpty() && !isLoadingDetail) {
+            isLoadingSeason = true
+            item = StardustyRepository.loadSeasonEpisodes(item, selectedSeason)
+            isLoadingSeason = false
+        }
     }
 
     var isSelectionMode by remember { mutableStateOf(false) }
@@ -103,20 +131,40 @@ fun DetailScreen(
             ?: "VidQueen Auto"
     }
 
+    var backdropUrl by remember(item.id, item.backgroundImageUrl, item.posterImageUrl) {
+        mutableStateOf(item.backgroundImageUrl.ifBlank { item.cardImageUrl }.ifBlank { item.posterImageUrl })
+    }
+    var triedHeal by remember(item.id) { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(StardustyColors.BgCanvas)
     ) {
-        AsyncImage(
-            model = item.backgroundImageUrl.ifBlank { item.cardImageUrl },
-            contentDescription = item.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(360.dp)
-                .align(Alignment.TopCenter)
-        )
+        if (backdropUrl.isNotBlank()) {
+            AsyncImage(
+                model = backdropUrl,
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                onError = {
+                    val posterFallback = item.posterImageUrl
+                    if (posterFallback.isNotBlank() && backdropUrl != posterFallback) {
+                        backdropUrl = posterFallback
+                    } else if (!triedHeal) {
+                        triedHeal = true
+                        scope.launch {
+                            val healed = StardustyRepository.healBrokenImage(item)
+                            item = healed
+                            backdropUrl = healed.backgroundImageUrl.ifBlank { healed.posterImageUrl }
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(360.dp)
+                    .align(Alignment.TopCenter)
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -148,13 +196,17 @@ fun DetailScreen(
                 )
         )
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                top = StardustyDimens.OverscanVertical,
-                bottom = StardustyDimens.OverscanVertical + 24.dp
-            )
-        ) {
+        val mainListState = rememberLazyListState()
+        val isListScrollingState = remember { derivedStateOf { mainListState.isScrollInProgress } }
+        CompositionLocalProvider(LocalIsListScrolling provides isListScrollingState) {
+            LazyColumn(
+                state = mainListState,
+                modifier = Modifier.fillMaxSize().dpadThrottle(150L),
+                contentPadding = PaddingValues(
+                    top = StardustyDimens.OverscanVertical,
+                    bottom = StardustyDimens.OverscanVertical + 24.dp
+                )
+            ) {
             item(key = "detail_hero") {
                 Column(
                     modifier = Modifier
@@ -172,7 +224,7 @@ fun DetailScreen(
                             verticalPadding = 8.dp,
                             onClick = onBack
                         )
-                        if (isLoadingDetail) {
+                        if (isLoadingDetail || isLoadingSeason) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
@@ -211,16 +263,21 @@ fun DetailScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Star,
-                            contentDescription = null,
-                            tint = StardustyColors.BadgeGold,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        if (item.rating.isNotBlank()) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = null,
+                                tint = StardustyColors.BadgeGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                         Text(
-                            text = "${item.rating}  ·  ${item.year}  ·  ${item.duration}  ·  ${item.ageRating}  ·  ${item.genres.joinToString(" · ")}",
+                            text = listOf(item.displayMetadata, item.genres.joinToString(" · "))
+                                .filter { it.isNotBlank() }
+                                .joinToString(" · "),
                             style = StardustyType.Caption.copy(color = StardustyColors.TextSecondary)
                         )
+                        MicroBadge("${item.matchScore}% MATCH", StardustyColors.StatusLive, StardustyColors.BgCanvas)
                         if (item.has4K) MicroBadge("4K HDR", StardustyColors.BadgeGold, StardustyColors.BgCanvas)
                         if (item.hasHindiDub) MicroBadge("MULTI-DUB", StardustyColors.AccentRuby, StardustyColors.TextPrimary)
                     }
@@ -258,7 +315,25 @@ fun DetailScreen(
                             text = "Trailer",
                             icon = Icons.Rounded.Movie,
                             onClick = {
-                                statusMessage = "Trailers have not been implemented yet"
+                                statusMessage = "Finding official trailer..."
+                                scope.launch {
+                                    val key = StardustyRepository.resolveTrailerKey(item)
+                                    if (key.isNullOrBlank()) {
+                                        statusMessage = "No official trailer is available for this title."
+                                    } else {
+                                        statusMessage = null
+                                        val launched = runCatching {
+                                            val intent = Intent(
+                                                Intent.ACTION_VIEW,
+                                                Uri.parse("https://www.youtube.com/watch?v=$key")
+                                            )
+                                            context.startActivity(intent)
+                                        }.isSuccess
+                                        if (!launched) {
+                                            statusMessage = "Trailer key: $key (No YouTube/browser app found)"
+                                        }
+                                    }
+                                }
                             }
                         )
                         StardustyPillButton(
@@ -282,7 +357,7 @@ fun DetailScreen(
                 }
             }
 
-            if (item.type == MediaType.SERIES && item.episodes.isNotEmpty()) {
+            if (item.type == MediaType.SERIES && (item.episodes.isNotEmpty() || item.seasonCount > 0)) {
                 item(key = "episodes_header") {
                     Column(
                         modifier = Modifier
@@ -346,27 +421,44 @@ fun DetailScreen(
                 }
 
                 item(key = "episodes_row") {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = StardustyDimens.OverscanHorizontal),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        items(seasonEpisodes, key = { it.id }) { ep ->
-                            EpisodeCard(
-                                episode = ep,
-                                isSelectionMode = isSelectionMode,
-                                isSelectedForBatch = ep.id in selectedEpisodeIds,
-                                onClick = {
-                                    if (isSelectionMode) {
-                                        selectedEpisodeIds = if (ep.id in selectedEpisodeIds) {
-                                            selectedEpisodeIds - ep.id
-                                        } else {
-                                            selectedEpisodeIds + ep.id
+                    if (seasonEpisodes.isEmpty() && isLoadingSeason) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = StardustyDimens.OverscanHorizontal, vertical = 20.dp)
+                        ) {
+                            Text("Loading Season $selectedSeason episodes...", style = StardustyType.Caption)
+                        }
+                    } else {
+                        val episodesListState = rememberLazyListState()
+                        val parentIsScrollingState = LocalIsListScrolling.current
+                        val isEpisodesScrollingState = remember { derivedStateOf { parentIsScrollingState.value || episodesListState.isScrollInProgress } }
+                        CompositionLocalProvider(LocalIsListScrolling provides isEpisodesScrollingState) {
+                            LazyRow(
+                                state = episodesListState,
+                                modifier = Modifier.dpadThrottle(150L),
+                                contentPadding = PaddingValues(horizontal = StardustyDimens.OverscanHorizontal),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                itemsIndexed(seasonEpisodes, key = { idx, ep -> "ep_${ep.seasonNumber}_${ep.episodeNumber}_${ep.id}_$idx" }) { _, ep ->
+                                    EpisodeCard(
+                                        episode = ep,
+                                        isSelectionMode = isSelectionMode,
+                                        isSelectedForBatch = ep.id in selectedEpisodeIds,
+                                        onClick = {
+                                            if (isSelectionMode) {
+                                                selectedEpisodeIds = if (ep.id in selectedEpisodeIds) {
+                                                    selectedEpisodeIds - ep.id
+                                                } else {
+                                                    selectedEpisodeIds + ep.id
+                                                }
+                                            } else {
+                                                onPlay(item.id, ep.isDownloaded, ep.seasonNumber, ep.episodeNumber)
+                                            }
                                         }
-                                    } else {
-                                        onPlay(item.id, ep.isDownloaded, ep.seasonNumber, ep.episodeNumber)
-                                    }
+                                    )
                                 }
-                            )
+                            }
                         }
                     }
                 }
@@ -385,16 +477,27 @@ fun DetailScreen(
             }
 
             item(key = "related_row") {
-                val related = remember(item.id, homeBundle) {
-                    (homeBundle.popularMovies + homeBundle.topRatedSeries)
-                        .filter { it.id != item.id }
+                val related = remember(item.id, catalogItems) {
+                    val itemGenres = item.genres.map { it.lowercase() }.toSet()
+                    catalogItems
+                        .asSequence()
+                        .filter { it.id != item.id && !it.isLive && it.catalogStatus != "coming-soon" }
+                        .sortedWith(
+                            compareByDescending<MediaItem> { cand ->
+                                cand.genres.count { it.lowercase() in itemGenres } +
+                                    if (cand.category.isNotBlank() && cand.category == item.category) 2 else 0
+                            }
+                                .thenByDescending { it.matchScore }
+                                .thenByDescending { it.popularity }
+                        )
                         .take(12)
+                        .toList()
                 }
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = StardustyDimens.OverscanHorizontal),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    items(related, key = { it.id }) { rel ->
+                    itemsIndexed(related, key = { idx, rel -> "rel_${rel.id}_$idx" }) { _, rel ->
                         LandscapeMediaCard(
                             item = rel,
                             onClick = { onPlay(rel.id, rel.isDownloaded, 1, 1) },
@@ -406,6 +509,7 @@ fun DetailScreen(
             }
         }
     }
+}
 
     if (showDownloadModal) {
         DownloadOptionsModal(

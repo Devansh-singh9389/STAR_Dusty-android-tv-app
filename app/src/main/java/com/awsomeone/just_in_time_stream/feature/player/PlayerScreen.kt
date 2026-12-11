@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -94,6 +95,7 @@ import com.awsomeone.just_in_time_stream.core.media.subtitle.SubtitleTimingWrapp
 import com.awsomeone.just_in_time_stream.core.model.DeviceTier
 import com.awsomeone.just_in_time_stream.core.network.api.DubTrackDto
 import com.awsomeone.just_in_time_stream.core.network.api.SubtitleDto
+import com.awsomeone.just_in_time_stream.core.network.await
 import com.awsomeone.just_in_time_stream.repository.ResolvedPlaybackBundle
 import com.awsomeone.just_in_time_stream.repository.StardustyRepository
 import com.awsomeone.just_in_time_stream.ui.components.EpisodeCard
@@ -512,7 +514,7 @@ fun PlayerScreen(
                                 modifier = Modifier.padding(bottom = 6.dp)
                             )
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                items(item.episodes, key = { it.id }) { ep ->
+                                itemsIndexed(item.episodes, key = { idx, ep -> "${ep.id}_$idx" }) { _, ep ->
                                     EpisodeCard(
                                         episode = ep,
                                         isSelectionMode = false,
@@ -741,7 +743,7 @@ private suspend fun applySubtitleOffsetToTempFile(
 
     return@withContext runCatching {
         val req = Request.Builder().url(resolvedUrl).header("Referer", "https://stardusty.net/").build()
-        val body = app.haNodeManager.okHttpClient.newCall(req).execute().use { resp ->
+        val body = app.haNodeManager.okHttpClient.newCall(req).await().use { resp ->
             if (resp.isSuccessful) resp.body?.string() else null
         } ?: return@runCatching Uri.parse(resolvedUrl)
 

@@ -21,6 +21,8 @@ import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.Downloading
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,6 +51,8 @@ import com.awsomeone.just_in_time_stream.ui.theme.StardustyColors
 import com.awsomeone.just_in_time_stream.ui.theme.StardustyDimens
 import com.awsomeone.just_in_time_stream.ui.theme.StardustyType
 
+val LocalIsListScrolling = compositionLocalOf<State<Boolean>> { mutableStateOf(false) }
+
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun LandscapeMediaCard(
@@ -56,8 +60,14 @@ fun LandscapeMediaCard(
     onClick: () -> Unit,
     onLongPress: () -> Unit,
     onFocused: () -> Unit,
+    show4KBadge: Boolean = false,
+    isScrolling: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    var isImageLoaded by remember(item.cardImageUrl) { mutableStateOf(false) }
+    val isScrollingState = LocalIsListScrolling.current.value || isScrolling
+    val imageModel = if (isImageLoaded || !isScrollingState) item.cardImageUrl else null
+
     var isFocused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(10.dp)
 
@@ -90,21 +100,23 @@ fun LandscapeMediaCard(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             AsyncImage(
-                model = item.cardImageUrl,
+                model = imageModel,
                 contentDescription = item.title,
                 contentScale = ContentScale.Crop,
+                onSuccess = { isImageLoaded = true },
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Dual gradient scrim for 10-foot legibility
+            // Dual gradient scrim for 10-foot legibility (optimized for overdraw)
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.5f)
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                StardustyColors.BgCanvas.copy(alpha = 0.45f),
                                 StardustyColors.BgCanvas.copy(alpha = 0.94f)
                             )
                         )
@@ -121,17 +133,31 @@ fun LandscapeMediaCard(
                 if (item.isDownloaded) {
                     MicroBadge("OFFLINE", StardustyColors.StatusLive, StardustyColors.BgCanvas)
                 }
-                if (item.has4K) {
+                if (show4KBadge || item.has4K) {
                     MicroBadge("4K", StardustyColors.BadgeGold, StardustyColors.BgCanvas)
                 }
             }
 
-            // Top-left New Episode / Coming Soon tag
-            if (item.isNewEpisode || item.isComingSoon) {
+            // Top-left status / source badge
+            val topLeftBadge = item.badge?.takeIf { it.isNotBlank() }?.uppercase()
+                ?: when {
+                    item.isComingSoon || item.catalogStatus == "coming-soon" -> "COMING SOON"
+                    item.isNewEpisode || item.catalogStatus == "new-episode" -> "NEW EP"
+                    else -> null
+                }
+            if (topLeftBadge != null) {
                 MicroBadge(
-                    text = if (item.isComingSoon) "COMING SOON" else "NEW EP",
-                    containerColor = StardustyColors.AccentRuby,
-                    contentColor = StardustyColors.TextPrimary,
+                    text = topLeftBadge,
+                    containerColor = when (topLeftBadge) {
+                        "COMING SOON" -> StardustyColors.BadgeGold
+                        "VERIFIED STREAM" -> StardustyColors.StatusLive
+                        else -> StardustyColors.AccentRuby
+                    },
+                    contentColor = if (topLeftBadge == "COMING SOON" || topLeftBadge == "VERIFIED STREAM") {
+                        StardustyColors.BgCanvas
+                    } else {
+                        StardustyColors.TextPrimary
+                    },
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(6.dp)
@@ -156,14 +182,16 @@ fun LandscapeMediaCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Star,
-                        contentDescription = null,
-                        tint = StardustyColors.BadgeGold,
-                        modifier = Modifier.size(12.dp)
-                    )
+                    if (item.rating.isNotBlank()) {
+                        Icon(
+                            imageVector = Icons.Rounded.Star,
+                            contentDescription = null,
+                            tint = StardustyColors.BadgeGold,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
                     Text(
-                        text = "${item.rating} · ${item.year} · ${item.duration}",
+                        text = item.displayMetadata,
                         style = StardustyType.Caption,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -199,8 +227,14 @@ fun TopTenPosterCard(
     onClick: () -> Unit,
     onLongPress: () -> Unit,
     onFocused: () -> Unit,
+    isScrolling: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val url = item.posterImageUrl.ifBlank { item.cardImageUrl }
+    var isImageLoaded by remember(url) { mutableStateOf(false) }
+    val isScrollingState = LocalIsListScrolling.current.value || isScrolling
+    val imageModel = if (isImageLoaded || !isScrollingState) url else null
+
     val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = modifier
@@ -245,14 +279,17 @@ fun TopTenPosterCard(
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
                 AsyncImage(
-                    model = item.posterImageUrl.ifBlank { item.cardImageUrl },
+                    model = imageModel,
                     contentDescription = item.title,
                     contentScale = ContentScale.Crop,
+                    onSuccess = { isImageLoaded = true },
                     modifier = Modifier.fillMaxSize()
                 )
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .fillMaxHeight(0.5f)
                         .background(
                             Brush.verticalGradient(
                                 listOf(Color.Transparent, StardustyColors.BgCanvas.copy(alpha = 0.88f))
@@ -271,7 +308,11 @@ fun TopTenPosterCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${item.rating} ★ · ${item.year}",
+                        text = listOfNotNull(
+                            item.rating.takeIf { it.isNotBlank() }?.let { "$it ★" },
+                            item.year.takeIf { it.isNotBlank() }
+                        )
+                            .joinToString(" · "),
                         style = StardustyType.Caption,
                         maxLines = 1
                     )
@@ -288,8 +329,13 @@ fun EpisodeCard(
     isSelectionMode: Boolean,
     isSelectedForBatch: Boolean,
     onClick: () -> Unit,
+    isScrolling: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    var isImageLoaded by remember(episode.thumbnailUrl) { mutableStateOf(false) }
+    val isScrollingState = LocalIsListScrolling.current.value || isScrolling
+    val imageModel = if (isImageLoaded || !isScrollingState) episode.thumbnailUrl else null
+
     val shape = RoundedCornerShape(10.dp)
     Surface(
         onClick = onClick,
@@ -330,9 +376,10 @@ fun EpisodeCard(
                     .background(StardustyColors.BgSurface)
             ) {
                 AsyncImage(
-                    model = episode.thumbnailUrl,
+                    model = imageModel,
                     contentDescription = episode.title,
                     contentScale = ContentScale.Crop,
+                    onSuccess = { isImageLoaded = true },
                     modifier = Modifier.fillMaxSize()
                 )
                 if (episode.watchProgressPercent > 0) {

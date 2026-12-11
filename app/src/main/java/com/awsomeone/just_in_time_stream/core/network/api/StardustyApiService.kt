@@ -16,9 +16,9 @@ class StardustyApiService(
 
     suspend fun getCatalogUpdates(): CatalogUpdatesResponse {
         val raw = runCatching {
-            ha.executeGet("/api/catalog/updates", isHeavyResolution = false, customTimeoutMs = 8_000L)
+            ha.executeGet("/api/catalog/updates", isHeavyResolution = false, customTimeoutMs = 6_500L)
         }.getOrElse {
-            ha.executeGet("/api/catalog/updates", isHeavyResolution = false, customTimeoutMs = 10_000L)
+            ha.executeGet("/api/catalog/updates", isHeavyResolution = false, customTimeoutMs = 6_500L)
         }
         return json.decodeFromString(raw)
     }
@@ -27,8 +27,34 @@ class StardustyApiService(
         if (tmdbId <= 0 || tmdbId >= 90_000_000) return null
         val raw = ha.executeGet("/api/title-logo?type=$type&id=$tmdbId")
         val dto = json.decodeFromString<TitleLogoResponse>(raw)
-        val path = dto.logoPath ?: return null
-        return buildImageProxyUrl("https://image.tmdb.org/t/p/w500$path")
+        val path = dto.logoPath?.takeIf { LOGO_PATH_REGEX.matches(it) } ?: return null
+        return buildImageProxyUrl("https://image.tmdb.org/t/p/original$path")
+    }
+
+    suspend fun getTrailerKey(type: String, tmdbId: Int, title: String = ""): String? {
+        if (tmdbId in 1 until 90_000_000) {
+            val primaryKey = runCatching {
+                val raw = ha.executeGet("/api/trailer?type=$type&id=$tmdbId")
+                json.decodeFromString<TrailerResponse>(raw).key?.takeIf { YOUTUBE_KEY_REGEX.matches(it) }
+            }.getOrNull()
+            if (primaryKey != null) return primaryKey
+        }
+        val qs = buildQuery(
+            "type" to type,
+            "id" to if (tmdbId in 1 until 90_000_000) tmdbId.toString() else "",
+            "title" to title
+        )
+        if (qs.isBlank()) return null
+        return runCatching {
+            val raw = ha.executeGet("/api/resolve-youtube?$qs")
+            json.decodeFromString<ResolveYoutubeResponse>(raw).youtubeId
+                .takeIf { it.isNotBlank() && YOUTUBE_KEY_REGEX.matches(it) }
+        }.getOrNull()
+    }
+
+    companion object {
+        private val LOGO_PATH_REGEX = Regex("^/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$")
+        private val YOUTUBE_KEY_REGEX = Regex("^[\\w-]{11}$")
     }
 
     suspend fun resolveStream(

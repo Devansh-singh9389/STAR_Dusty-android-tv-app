@@ -39,8 +39,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Text
+import com.awsomeone.just_in_time_stream.model.DubTrack
 import com.awsomeone.just_in_time_stream.model.Episode
 import com.awsomeone.just_in_time_stream.model.MediaItem
+import com.awsomeone.just_in_time_stream.model.SubtitleTrack
 import com.awsomeone.just_in_time_stream.repository.StardustyRepository
 import com.awsomeone.just_in_time_stream.ui.components.StardustyPillButton
 import com.awsomeone.just_in_time_stream.ui.theme.StardustyColors
@@ -67,16 +69,37 @@ fun DownloadOptionsModal(
         )
     }
     var selectedQuality by remember { mutableStateOf(qualities[1]) }
-    var dubIndex by remember { mutableIntStateOf(1) }
-    var selectedSubs by remember { mutableStateOf(setOf("en", "hi")) }
+    var dubIndex by remember { mutableIntStateOf(0) }
+    var selectedSubs by remember { mutableStateOf<Set<String>>(emptySet()) }
     var serverIndex by remember { mutableIntStateOf(0) }
     var selectedStorageId by remember(defaultStorageId) { mutableStateOf(defaultStorageId) }
     var skipDownloaded by remember { mutableStateOf(true) }
     var autoDelete24h by remember { mutableStateOf(true) }
 
+    var liveDubs by remember(item.id) {
+        mutableStateOf(listOf(DubTrack("default", "Auto / Original Audio", "Resolving live tracks...", isEmbeddedHls = true)))
+    }
+    var liveSubs by remember(item.id) { mutableStateOf<List<SubtitleTrack>>(emptyList()) }
+    var isLoadingOptions by remember(item.id) { mutableStateOf(true) }
+
+    LaunchedEffect(item.id) {
+        isLoadingOptions = true
+        val firstEp = episodesToDownload?.firstOrNull()
+        val (dubs, subs) = StardustyRepository.fetchDownloadOptionsForMedia(
+            item = item,
+            season = firstEp?.seasonNumber ?: 1,
+            episode = firstEp?.episodeNumber ?: 1
+        )
+        liveDubs = dubs
+        liveSubs = subs
+        selectedSubs = subs.take(2).map { it.langCode }.toSet()
+        dubIndex = 0
+        isLoadingOptions = false
+    }
+
     val count = (episodesToDownload?.size ?: 1).coerceAtLeast(1)
     val estimatedGb = String.format("%.1f", selectedQuality.perItemGb * count)
-    val dub = StardustyRepository.dubTracks[dubIndex % StardustyRepository.dubTracks.size]
+    val dub = liveDubs[dubIndex % liveDubs.size]
     val server = StardustyRepository.serversList[serverIndex % StardustyRepository.serversList.size]
     val activeStorage = storageTargets.firstOrNull { it.id == selectedStorageId && it.isMounted }
         ?: storageTargets.first { it.isMounted }
@@ -163,25 +186,37 @@ fun DownloadOptionsModal(
                         text = "${dub.langName} · ${dub.providerName}",
                         icon = Icons.Rounded.GraphicEq,
                         isSelected = true,
-                        onClick = { dubIndex = (dubIndex + 1) % StardustyRepository.dubTracks.size },
+                        onClick = { dubIndex = (dubIndex + 1) % liveDubs.size },
                         modifier = Modifier.fillMaxWidth()
                     )
 
                     Text("SUBTITLES TO BUNDLE (.VTT)", style = StardustyType.MicroBadge.copy(color = StardustyColors.AccentRose))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("en" to "English", "hi" to "Hindi", "es" to "Spanish").forEach { (code, label) ->
-                            val checked = code in selectedSubs
-                            StardustyPillButton(
-                                text = label,
-                                icon = if (checked) Icons.Rounded.Check else Icons.Rounded.Subtitles,
-                                isSelected = checked,
-                                horizontalPadding = 10.dp,
-                                verticalPadding = 8.dp,
-                                onClick = {
-                                    selectedSubs = if (checked) selectedSubs - code else selectedSubs + code
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
+                    if (isLoadingOptions) {
+                        Text(
+                            text = "Fetching live subtitles for ${item.title}...",
+                            style = StardustyType.Caption
+                        )
+                    } else if (liveSubs.isEmpty()) {
+                        Text(
+                            text = "No external subtitles returned for this title",
+                            style = StardustyType.Caption
+                        )
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            liveSubs.take(3).forEach { sub ->
+                                val checked = sub.langCode in selectedSubs
+                                StardustyPillButton(
+                                    text = sub.langName,
+                                    icon = if (checked) Icons.Rounded.Check else Icons.Rounded.Subtitles,
+                                    isSelected = checked,
+                                    horizontalPadding = 10.dp,
+                                    verticalPadding = 8.dp,
+                                    onClick = {
+                                        selectedSubs = if (checked) selectedSubs - sub.langCode else selectedSubs + sub.langCode
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
                 }

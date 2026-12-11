@@ -6,6 +6,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.DownloadService
 import com.awsomeone.just_in_time_stream.StardustyTvApp
 import com.awsomeone.just_in_time_stream.core.database.DownloadJobEntity
+import com.awsomeone.just_in_time_stream.core.database.RecentSearchEntity
+import com.awsomeone.just_in_time_stream.core.database.TrailerHistoryEntity
+import com.awsomeone.just_in_time_stream.core.database.WatchHistoryEntity
 import com.awsomeone.just_in_time_stream.core.database.WatchProgressEntity
 import com.awsomeone.just_in_time_stream.core.database.WatchlistEntity
 import com.awsomeone.just_in_time_stream.core.media.download.StardustyDownloadRuntime
@@ -13,10 +16,15 @@ import com.awsomeone.just_in_time_stream.core.media.download.StardustyDownloadSe
 import com.awsomeone.just_in_time_stream.core.media.download.StorageDiscovery
 import com.awsomeone.just_in_time_stream.core.model.DeviceTier
 import com.awsomeone.just_in_time_stream.core.model.PerformanceOverride
+import com.awsomeone.just_in_time_stream.core.network.api.CatalogNormalization
+import com.awsomeone.just_in_time_stream.core.network.api.CatalogProjector
+import com.awsomeone.just_in_time_stream.core.network.api.CatalogStore
 import com.awsomeone.just_in_time_stream.core.network.api.DubTrackDto
-import com.awsomeone.just_in_time_stream.core.network.api.HomeCatalogBundle
+import com.awsomeone.just_in_time_stream.core.network.api.HomeShelfRow
+import com.awsomeone.just_in_time_stream.core.network.api.MarketRegion
 import com.awsomeone.just_in_time_stream.core.network.api.OttPlatformItem
 import com.awsomeone.just_in_time_stream.core.network.api.ResolveStreamResponse
+import com.awsomeone.just_in_time_stream.core.network.api.SearchSortOption
 import com.awsomeone.just_in_time_stream.core.network.api.StardustyCuratedCatalog
 import com.awsomeone.just_in_time_stream.core.network.api.StudioItem
 import com.awsomeone.just_in_time_stream.core.network.api.SubtitleDto
@@ -34,6 +42,7 @@ import com.awsomeone.just_in_time_stream.model.StreamSource
 import com.awsomeone.just_in_time_stream.model.SubtitleTrack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -44,6 +53,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.random.Random
 
 data class ResolvedPlaybackBundle(
     val isOffline: Boolean,
@@ -64,25 +74,16 @@ object StardustyRepository {
     private var appRef: StardustyTvApp? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mediaIndex = ConcurrentHashMap<Long, MediaItem>()
+    private val catalogStore = CatalogStore()
 
-    val dune = MediaItem(
-        id = 693134,
-        tmdbId = 693134,
-        imdbId = "tt15239678",
-        title = "Dune: Part Two",
-        type = MediaType.MOVIE,
-        rating = "8.6",
-        year = "2024",
-        duration = "2h 46m",
-        ageRating = "PG-13",
-        genres = listOf("Sci-Fi", "Adventure", "Drama"),
-        synopsis = "Paul Atreides unites with Chani and the Fremen while on a warpath of revenge against the conspirators who destroyed his family.",
-        cardImageUrl = "https://stardusty.net/api/img?url=https%3A%2F%2Fimage.tmdb.org%2Ft%2Fp%2Fw780%2FxOMo8BRK7PfcJv9JCnx7s5hj0PX.jpg",
-        posterImageUrl = "https://stardusty.net/api/img?url=https%3A%2F%2Fimage.tmdb.org%2Ft%2Fp%2Fw500%2F1pdfLvkbY9ohJlCjQH2CZjjYVvJ.jpg",
-        backgroundImageUrl = "https://stardusty.net/api/img?url=https%3A%2F%2Fimage.tmdb.org%2Ft%2Fp%2Fw1280%2FxOMo8BRK7PfcJv9JCnx7s5hj0PX.jpg",
-        has4K = true,
-        hasHindiDub = true
-    )
+    @Volatile
+    private var refreshSeed: Long = Random.nextLong()
+
+    @Volatile
+    private var lastLoadMoreMs: Long = 0L
+
+    private var catalogStreamJob: Job? = null
+    private var loadMoreJob: Job? = null
 
     val serversList = listOf(
         StreamSource("vidqueen_auto", "VidQueen Auto (Fastest)", "1080p HLS", 38, isAuto = true),
@@ -108,36 +109,46 @@ object StardustyRepository {
         SubtitleTrack("es", "Spanish (Español)")
     )
 
-    // --- Live StateFlows ---
-    private val _homeCatalog = MutableStateFlow(
-        HomeCatalogBundle(
-            heroItems = StardustyCuratedCatalog.heroItems,
-            top10Today = StardustyCuratedCatalog.allCurated.take(10),
-            popularMovies = StardustyCuratedCatalog.allCurated.filter { it.type == MediaType.MOVIE },
-            topRatedSeries = StardustyCuratedCatalog.allCurated.filter { it.type == MediaType.SERIES },
-            newIn4K = StardustyCuratedCatalog.allCurated.filter { it.has4K },
-            newReleases = StardustyCuratedCatalog.bollywoodItems.take(6),
-            bollywood = StardustyCuratedCatalog.bollywoodItems,
-            pakistani = StardustyCuratedCatalog.pakistaniItems,
-            kdrama = StardustyCuratedCatalog.kdramaAndGlobal4K.filter { it.genres.contains("K-Drama") },
-            allTitles = StardustyCuratedCatalog.allCurated
-        )
-    )
-    val homeCatalog: StateFlow<HomeCatalogBundle> = _homeCatalog.asStateFlow()
+    // --- Live In-Memory Catalog StateFlows (Zero Static Seed / Zero Disk Catalog Cache) ---
+    private val _catalogItems = MutableStateFlow<List<MediaItem>>(emptyList())
+    val catalogItems: StateFlow<List<MediaItem>> = _catalogItems.asStateFlow()
 
-    private val _selectedRegion = MutableStateFlow("Global")
-    val selectedRegion: StateFlow<String> = _selectedRegion.asStateFlow()
+    private val _homeHeroItems = MutableStateFlow<List<MediaItem>>(emptyList())
+    val homeHeroItems: StateFlow<List<MediaItem>> = _homeHeroItems.asStateFlow()
 
-    private var catalogStreamJob: kotlinx.coroutines.Job? = null
+    private val _homeShelves = MutableStateFlow<List<HomeShelfRow>>(emptyList())
+    val homeShelves: StateFlow<List<HomeShelfRow>> = _homeShelves.asStateFlow()
+
+    private val _selectedMarket = MutableStateFlow(StardustyCuratedCatalog.markets.first())
+    val selectedMarket: StateFlow<MarketRegion> = _selectedMarket.asStateFlow()
 
     private val _isHomeLoading = MutableStateFlow(true)
     val isHomeLoading: StateFlow<Boolean> = _isHomeLoading.asStateFlow()
 
+    private val _isLoadingMore = MutableStateFlow(false)
+    val isLoadingMore: StateFlow<Boolean> = _isLoadingMore.asStateFlow()
+
+    private val _currentPage = MutableStateFlow(1)
+    val currentPage: StateFlow<Int> = _currentPage.asStateFlow()
+
+    // --- User Activity StateFlows ---
     private val _continueWatching = MutableStateFlow<List<MediaItem>>(emptyList())
     val continueWatching: StateFlow<List<MediaItem>> = _continueWatching.asStateFlow()
 
     private val _myListIds = MutableStateFlow<Set<Long>>(emptySet())
     val myListIds: StateFlow<Set<Long>> = _myListIds.asStateFlow()
+
+    private val _myListItems = MutableStateFlow<List<MediaItem>>(emptyList())
+    val myListItems: StateFlow<List<MediaItem>> = _myListItems.asStateFlow()
+
+    private val _watchHistory = MutableStateFlow<List<MediaItem>>(emptyList())
+    val watchHistory: StateFlow<List<MediaItem>> = _watchHistory.asStateFlow()
+
+    private val _trailerHistory = MutableStateFlow<List<MediaItem>>(emptyList())
+    val trailerHistory: StateFlow<List<MediaItem>> = _trailerHistory.asStateFlow()
+
+    private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
+    val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
 
     private val _storageTargets = MutableStateFlow(
         listOf(StorageTarget("internal", "Internal Storage", isUsb = false, freeGb = 8.0, totalGb = 16.0))
@@ -172,16 +183,13 @@ object StardustyRepository {
 
     fun initialize(app: StardustyTvApp) {
         appRef = app
-        mediaIndex[dune.id] = dune
-        StardustyCuratedCatalog.allCurated.forEach { mediaIndex[it.id] = it }
         refreshStorageTargets()
 
-        // Observe HA Nodes
         scope.launch {
             app.haNodeManager.haNodes.collectLatest { _haNodes.value = it }
         }
 
-        // Observe DataStore Preferences
+        var initialMarketLoaded = false
         scope.launch {
             app.preferencesStore.preferences.collectLatest { prefs ->
                 _preferredServerId.value = prefs.preferredServerId
@@ -190,21 +198,38 @@ object StardustyRepository {
                 _autoDeletePolicy.value = prefs.autoDeletePolicy
                 _networkRule.value = prefs.networkRule
                 _performanceOverride.value = prefs.performanceOverride
+                val market = StardustyCuratedCatalog.findMarket(prefs.selectedMarketCode)
+                val marketChanged = market.code != _selectedMarket.value.code
+                _selectedMarket.value = market
+                if (!initialMarketLoaded || marketChanged) {
+                    initialMarketLoaded = true
+                    refreshHomeCatalogs(forceClearCache = false)
+                }
             }
         }
 
-        // Observe Room Watchlist
         scope.launch {
-            app.database.watchlistDao().observeIds().collectLatest { ids ->
-                _myListIds.value = ids.toSet()
+            app.database.watchlistDao().observeItems().collectLatest { rows ->
+                _myListIds.value = rows.map { it.mediaId }.toSet()
+                _myListItems.value = rows.map { row ->
+                    val live = findFromStoreOrIndex(row.mediaId)
+                    live ?: MediaItem(
+                        id = row.mediaId,
+                        imdbId = row.imdbId,
+                        title = row.title,
+                        type = if (row.mediaType == "SERIES") MediaType.SERIES else MediaType.MOVIE,
+                        cardImageUrl = row.cardUrl,
+                        posterImageUrl = row.cardUrl,
+                        backgroundImageUrl = row.cardUrl
+                    )
+                }
             }
         }
 
-        // Observe Room Watch Progress (Continue Watching)
         scope.launch {
             app.database.watchProgressDao().observeContinueWatching().collectLatest { rows ->
                 _continueWatching.value = rows.map { row ->
-                    val existing = mediaIndex[row.mediaId]
+                    val existing = findFromStoreOrIndex(row.mediaId)
                     (existing ?: MediaItem(
                         id = row.mediaId,
                         imdbId = row.imdbId,
@@ -217,18 +242,64 @@ object StardustyRepository {
                         mediaIndex[it.id] = it
                     }
                 }
+                reprojectHome()
             }
         }
 
-        // Observe Room Download Jobs
+        scope.launch {
+            app.database.watchHistoryDao().observeWatchHistory().collectLatest { rows ->
+                _watchHistory.value = rows.map { row ->
+                    val existing = findFromStoreOrIndex(row.mediaId)
+                    existing ?: MediaItem(
+                        id = row.mediaId,
+                        tmdbId = row.tmdbId,
+                        imdbId = row.imdbId,
+                        title = row.title,
+                        type = if (row.mediaType == "SERIES") MediaType.SERIES else MediaType.MOVIE,
+                        rating = row.rating,
+                        year = row.year,
+                        genres = row.genresCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() },
+                        cardImageUrl = row.cardUrl,
+                        posterImageUrl = row.posterUrl,
+                        backgroundImageUrl = row.cardUrl
+                    )
+                }
+                reprojectHome()
+            }
+        }
+
+        scope.launch {
+            app.database.trailerHistoryDao().observeTrailerHistory().collectLatest { rows ->
+                _trailerHistory.value = rows.map { row ->
+                    val existing = findFromStoreOrIndex(row.mediaId)
+                    existing ?: MediaItem(
+                        id = row.mediaId,
+                        tmdbId = row.tmdbId,
+                        imdbId = row.imdbId,
+                        title = row.title,
+                        type = if (row.mediaType == "SERIES") MediaType.SERIES else MediaType.MOVIE,
+                        rating = row.rating,
+                        year = row.year,
+                        cardImageUrl = row.cardUrl,
+                        posterImageUrl = row.posterUrl,
+                        backgroundImageUrl = row.cardUrl
+                    )
+                }
+            }
+        }
+
+        scope.launch {
+            app.database.recentSearchDao().observeRecentSearches().collectLatest {
+                _recentSearches.value = it
+            }
+        }
+
         scope.launch {
             app.database.downloadDao().observeAllJobs().collectLatest { jobs ->
                 _downloadQueue.value = jobs.map { it.toDomain() }
+                reprojectHome()
             }
         }
-
-        // Fetch live catalogs on startup
-        refreshHomeCatalogs()
     }
 
     fun refreshStorageTargets() {
@@ -236,78 +307,193 @@ object StardustyRepository {
         _storageTargets.value = StorageDiscovery.discoverStorageRoots(app).map { it.first }
     }
 
-    fun refreshHomeCatalogs() {
+    private fun computeUserFavoriteGenres(): List<String> {
+        val genres = (_myListItems.value + _watchHistory.value)
+            .flatMap { it.genres }
+            .distinctBy { it.lowercase() }
+        return genres.ifEmpty { CatalogNormalization.DEFAULT_FAVORITE_GENRES }
+    }
+
+    fun refreshHomeCatalogs(forceClearCache: Boolean = true) {
         val app = appRef ?: return
         catalogStreamJob?.cancel()
+        loadMoreJob?.cancel()
+        refreshSeed = Random.nextLong()
+        _currentPage.value = 1
+        _isLoadingMore.value = false
+        if (forceClearCache) {
+            app.catalogClient.clearSessionCache()
+        }
+        catalogStore.clear()
+        _catalogItems.value = emptyList()
+        _homeHeroItems.value = emptyList()
+        _homeShelves.value = emptyList()
+
         catalogStreamJob = scope.launch {
             _isHomeLoading.value = true
             runCatching {
-                app.catalogClient.streamHomeCatalogs(_selectedRegion.value).collectLatest { bundle ->
-                    bundle.allTitles.forEach { mediaIndex[it.id] = it }
-                    _homeCatalog.value = bundle
+                app.catalogClient.streamCatalogPage(
+                    page = 1,
+                    marketCode = _selectedMarket.value.code,
+                    favoriteGenres = computeUserFavoriteGenres(),
+                    store = catalogStore
+                ).collectLatest { snapshot ->
+                    applyCatalogSnapshot(snapshot)
                 }
             }
             _isHomeLoading.value = false
+            // Auto-retry once if cold start produced 0 items (e.g. network just came up)
+            if (_catalogItems.value.isEmpty()) {
+                kotlinx.coroutines.delay(2_000L)
+                if (_catalogItems.value.isEmpty()) {
+                    _isHomeLoading.value = true
+                    runCatching {
+                        app.catalogClient.streamCatalogPage(
+                            page = 1,
+                            marketCode = _selectedMarket.value.code,
+                            favoriteGenres = computeUserFavoriteGenres(),
+                            store = catalogStore
+                        ).collectLatest { snapshot ->
+                            applyCatalogSnapshot(snapshot)
+                        }
+                    }
+                    _isHomeLoading.value = false
+                }
+            }
         }
     }
 
-    fun cycleRegion() {
-        val regions = StardustyCuratedCatalog.regionOptions
-        val next = regions[(regions.indexOf(_selectedRegion.value) + 1) % regions.size]
-        _selectedRegion.value = next
-        refreshHomeCatalogs()
-    }
+    fun loadMoreCatalog() {
+        val app = appRef ?: return
+        val now = System.currentTimeMillis()
+        if (_isLoadingMore.value || _isHomeLoading.value) return
+        if (now - lastLoadMoreMs < 900L) return
+        val nextPage = _currentPage.value + 1
+        if (nextPage > 250) return
 
-    fun filterByService(service: OttPlatformItem): List<MediaItem> {
-        val all = _homeCatalog.value.allTitles
-        val matched = all.filter { item ->
-            service.matchKeywords.any { kw -> item.title.contains(kw, ignoreCase = true) } ||
-                item.genres.any { g -> service.matchGenres.any { mg -> g.equals(mg, ignoreCase = true) } }
+        lastLoadMoreMs = now
+        _isLoadingMore.value = true
+        loadMoreJob = scope.launch {
+            runCatching {
+                app.catalogClient.streamCatalogPage(
+                    page = nextPage,
+                    marketCode = _selectedMarket.value.code,
+                    favoriteGenres = computeUserFavoriteGenres(),
+                    store = catalogStore
+                ).collectLatest { snapshot ->
+                    applyCatalogSnapshot(snapshot)
+                }
+                _currentPage.value = nextPage
+            }
+            _isLoadingMore.value = false
         }
-        return matched.ifEmpty { all.take(12) }
     }
 
-    fun filterByStudio(studio: StudioItem): List<MediaItem> {
-        val all = _homeCatalog.value.allTitles
-        val matched = all.filter { item ->
-            studio.matchKeywords.any { kw -> item.title.contains(kw, ignoreCase = true) } ||
-                item.genres.any { g -> studio.matchGenres.any { mg -> g.equals(mg, ignoreCase = true) } }
-        }
-        return matched.ifEmpty { all.take(12) }
+    fun selectMarketRegion(codeOrName: String) {
+        val market = StardustyCuratedCatalog.findMarket(codeOrName)
+        if (market.code == _selectedMarket.value.code) return
+        _selectedMarket.value = market
+        scope.launch { appRef?.preferencesStore?.setSelectedMarketCode(market.code) }
+        refreshHomeCatalogs(forceClearCache = false)
     }
 
-    suspend fun searchRemote(query: String, categoryFilter: String): List<MediaItem> {
+    private fun applyCatalogSnapshot(snapshot: List<MediaItem>) {
+        snapshot.forEach { mediaIndex[it.id] = it }
+        _catalogItems.value = snapshot
+        reprojectHome(snapshot)
+    }
+
+    private fun reprojectHome(snapshot: List<MediaItem> = _catalogItems.value) {
+        val downloadedMedia = _downloadQueue.value
+            .filter { it.status == DownloadStatus.READY }
+            .map { it.mediaId }
+            .distinct()
+            .map { findMediaById(it).copy(isDownloaded = true) }
+
+        val seed = refreshSeed
+        _homeHeroItems.value = CatalogProjector.buildHomeHero(snapshot, seed)
+        _homeShelves.value = CatalogProjector.buildHomeShelves(
+            allItems = snapshot,
+            continueWatching = _continueWatching.value,
+            downloadedMedia = downloadedMedia,
+            watchHistory = _watchHistory.value,
+            marketCode = _selectedMarket.value.code,
+            refreshSeed = seed
+        )
+    }
+
+    fun filterByService(service: OttPlatformItem): List<MediaItem> =
+        CatalogProjector.filterByOttService(service.id, _catalogItems.value)
+
+    fun filterByStudio(studio: StudioItem): List<MediaItem> =
+        CatalogProjector.filterByStudio(studio, _catalogItems.value)
+
+    suspend fun searchCatalog(
+        query: String,
+        typeFilter: String = "all",
+        genreFilter: String = "All",
+        sort: SearchSortOption = SearchSortOption.RELEVANCE
+    ): List<MediaItem> {
         val app = appRef
-        val base = if (query.isNotBlank() && app != null) {
-            val remote = app.catalogClient.search(query)
-            remote.forEach { mediaIndex[it.id] = it }
-            remote
-        } else {
-            val b = _homeCatalog.value
-            b.allTitles.ifEmpty {
-                (b.popularMovies + b.topRatedSeries + b.anime + b.bollywood).distinctBy { it.id }
+        val remote = if (query.trim().length >= 2 && app != null) {
+            val res = app.catalogClient.search(query, computeUserFavoriteGenres())
+            if (res.isNotEmpty()) {
+                catalogStore.ingest(res)
+                applyCatalogSnapshot(catalogStore.snapshot())
             }
+            res
+        } else {
+            emptyList()
         }
 
-        return base.filter { item ->
-            val matchesCategory = when (categoryFilter.uppercase()) {
-                "ALL" -> true
-                "MOVIES" -> item.type == MediaType.MOVIE
-                "SERIES" -> item.type == MediaType.SERIES
-                "BOLLYWOOD" -> item.genres.any { it.equals("Bollywood", ignoreCase = true) }
-                "ANIME" -> item.genres.any { it.equals("Anime", ignoreCase = true) }
-                "DOWNLOADED ONLY" -> _downloadQueue.value.any { it.mediaId == item.id && it.status == DownloadStatus.READY }
-                else -> true
-            }
-            matchesCategory
+        val readyDownloadedIds = _downloadQueue.value
+            .filter { it.status == DownloadStatus.READY }
+            .map { it.mediaId }
+            .toSet()
+
+        return CatalogProjector.rankSearchResults(
+            query = query,
+            remoteItems = remote,
+            localCatalog = _catalogItems.value,
+            typeFilter = typeFilter,
+            genreFilter = genreFilter,
+            sort = sort,
+            downloadedIds = readyDownloadedIds
+        ).also { list ->
+            list.forEach { mediaIndex[it.id] = it }
         }
+    }
+
+    fun recordRecentSearch(query: String) {
+        val app = appRef ?: return
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return
+        scope.launch { app.database.recentSearchDao().record(trimmed) }
+    }
+
+    fun clearRecentSearches() {
+        val app = appRef ?: return
+        scope.launch { app.database.recentSearchDao().clear() }
+    }
+
+    suspend fun loadTitleLogo(item: MediaItem): String? {
+        if (!item.isRealTmdb) return item.logoUrl.takeIf { it.isNotBlank() }
+        if (item.logoUrl.isNotBlank()) return item.logoUrl
+        val app = appRef ?: return null
+        val typeStr = if (item.type == MediaType.SERIES) "tv" else "movie"
+        val logo = runCatching { app.stardustyApi.getTitleLogo(typeStr, item.tmdbId) }.getOrNull()
+        if (!logo.isNullOrBlank()) {
+            val updated = item.copy(logoUrl = logo)
+            mediaIndex[updated.id] = updated
+        }
+        return logo
     }
 
     suspend fun loadFullDetail(mediaId: Long): MediaItem {
         val current = findMediaById(mediaId)
         val app = appRef ?: return current
         val enriched = app.catalogClient.fetchFullDetail(current)
-        val logoUrl = if (enriched.tmdbId in 1 until 90_000_000 && enriched.logoUrl.isBlank()) {
+        val logoUrl = if (enriched.isRealTmdb && enriched.logoUrl.isBlank()) {
             val typeStr = if (enriched.type == MediaType.SERIES) "tv" else "movie"
             runCatching { app.stardustyApi.getTitleLogo(typeStr, enriched.tmdbId) }.getOrNull().orEmpty()
         } else {
@@ -316,7 +502,6 @@ object StardustyRepository {
         val finalItem = enriched.copy(logoUrl = logoUrl)
         mediaIndex[finalItem.id] = finalItem
 
-        // Background prewarm S1:E1
         scope.launch {
             app.stardustyApi.prewarmStream(
                 type = if (finalItem.type == MediaType.SERIES) "tv" else "movie",
@@ -329,6 +514,54 @@ object StardustyRepository {
             )
         }
         return finalItem
+    }
+
+    suspend fun loadSeasonEpisodes(item: MediaItem, seasonNumber: Int): MediaItem {
+        val app = appRef ?: return item
+        val fetched = app.catalogClient.fetchSeasonEpisodes(item, seasonNumber)
+        if (fetched.isEmpty()) return item
+        val merged = (item.episodes.filter { it.seasonNumber != seasonNumber } + fetched)
+            .sortedWith(compareBy({ it.seasonNumber }, { it.episodeNumber }))
+        val updated = item.copy(episodes = merged)
+        mediaIndex[updated.id] = updated
+        return updated
+    }
+
+    suspend fun resolveTrailerKey(item: MediaItem): String? {
+        val app = appRef ?: return null
+        val typeStr = if (item.type == MediaType.SERIES) "tv" else "movie"
+        val key = app.stardustyApi.getTrailerKey(typeStr, item.tmdbId, item.title)
+        if (!key.isNullOrBlank()) {
+            scope.launch {
+                app.database.trailerHistoryDao().upsert(
+                    TrailerHistoryEntity(
+                        mediaId = item.id,
+                        title = item.title,
+                        imdbId = item.imdbId,
+                        tmdbId = item.tmdbId,
+                        mediaType = item.type.name,
+                        posterUrl = item.posterImageUrl,
+                        cardUrl = item.cardImageUrl,
+                        rating = item.rating,
+                        year = item.year,
+                        youtubeKey = key,
+                        watchedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+        return key
+    }
+
+    suspend fun healBrokenImage(item: MediaItem): MediaItem {
+        val app = appRef ?: return item
+        val healed = app.catalogClient.healBrokenImage(item)
+        if (healed != item) {
+            mediaIndex[healed.id] = healed
+            catalogStore.ingest(listOf(healed))
+            applyCatalogSnapshot(catalogStore.snapshot())
+        }
+        return healed
     }
 
     fun prewarmFocusedItem(item: MediaItem) {
@@ -362,7 +595,6 @@ object StardustyRepository {
             progress.positionMs
         } else 0L
 
-        // 1. Check Offline Vault first
         val completed = dao.downloadDao().getCompletedJob(item.id, season, episode)
         if (completed != null) {
             val localSubs = dao.downloadDao().getSubtitlesForJob(completed.jobId)
@@ -377,7 +609,6 @@ object StardustyRepository {
             )
         }
 
-        // 2. Resolve live streams + dubs + subtitles via Stardusty Express API
         val typeStr = if (item.type == MediaType.SERIES) "tv" else "movie"
         return coroutineScope {
             val streamDeferred = async {
@@ -389,6 +620,7 @@ object StardustyRepository {
                         season = season,
                         episode = episode,
                         title = item.title,
+                        category = item.category,
                         server = serverId
                     )
                 }.getOrNull()
@@ -501,7 +733,21 @@ object StardustyRepository {
                     updatedAt = System.currentTimeMillis()
                 )
             )
-            // Smart Next-Episode Auto-Download at 70%
+            app.database.watchHistoryDao().upsert(
+                WatchHistoryEntity(
+                    mediaId = item.id,
+                    title = item.title,
+                    imdbId = item.imdbId,
+                    tmdbId = item.tmdbId,
+                    mediaType = item.type.name,
+                    posterUrl = item.posterImageUrl,
+                    cardUrl = item.cardImageUrl,
+                    rating = item.rating,
+                    year = item.year,
+                    genresCsv = item.genres.joinToString(","),
+                    watchedAt = System.currentTimeMillis()
+                )
+            )
             if (_smartNextEpisode.value && pct >= 70 && item.type == MediaType.SERIES) {
                 val nextEp = item.episodes.firstOrNull {
                     it.seasonNumber == season && it.episodeNumber == episode + 1
@@ -558,6 +804,7 @@ object StardustyRepository {
                         season = ep.seasonNumber,
                         episode = ep.episodeNumber,
                         title = item.title,
+                        category = item.category,
                         server = serverId
                     )
                 }.getOrNull()
@@ -616,7 +863,56 @@ object StardustyRepository {
         }
     }
 
-    fun findMediaById(id: Long): MediaItem = mediaIndex[id] ?: dune
+    suspend fun fetchDownloadOptionsForMedia(
+        item: MediaItem,
+        season: Int = 1,
+        episode: Int = 1
+    ): Pair<List<DubTrack>, List<SubtitleTrack>> {
+        val bundle = resolvePlaybackBundle(item, season, episode, preferredServerId.value)
+        val liveDubs = bundle.dubTracks.map { dto ->
+            DubTrack(
+                langCode = dto.lang.ifBlank { "en" },
+                langName = dto.languageName.ifBlank { dto.label.ifBlank { dto.lang.uppercase() } },
+                providerName = dto.sourceType,
+                isEmbeddedHls = dto.sourceType.contains("hls", ignoreCase = true)
+            )
+        }.distinctBy { it.langCode }
+        val finalDubs = if (liveDubs.isNotEmpty()) {
+            liveDubs
+        } else {
+            listOf(DubTrack("default", "Original Audio (Default)", "Embedded HLS", isEmbeddedHls = true))
+        }
+        val liveSubs = bundle.subtitles
+            .filter { it.lang.isNotBlank() }
+            .distinctBy { it.lang.lowercase() }
+            .map { dto ->
+                SubtitleTrack(
+                    langCode = dto.lang,
+                    langName = dto.label.ifBlank { dto.lang.uppercase() }
+                )
+            }
+        return finalDubs to liveSubs
+    }
+
+    private fun findFromStoreOrIndex(id: Long): MediaItem? =
+        mediaIndex[id] ?: _catalogItems.value.firstOrNull { it.id == id }
+
+    fun findMediaById(id: Long): MediaItem =
+        findFromStoreOrIndex(id)
+            ?: MediaItem(
+                id = id,
+                title = "Loading...",
+                type = MediaType.MOVIE,
+                rating = "-",
+                year = "",
+                duration = "",
+                ageRating = "",
+                genres = emptyList(),
+                synopsis = "",
+                cardImageUrl = "",
+                posterImageUrl = "",
+                backgroundImageUrl = ""
+            )
 
     fun registerMediaItems(items: List<MediaItem>) {
         items.forEach { mediaIndex[it.id] = it }
